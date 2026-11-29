@@ -94,6 +94,14 @@ def admin_headers(admin_token):
     return {"Authorization": f"Bearer {admin_token}"}
 
 
+@pytest.fixture(autouse=True)
+def _no_spoken_summaries(monkeypatch):
+    # app.main loads .env, so the real AZURE_OPENAI_API_KEY can be in the environment, and a
+    # voice-turn test with spoken summaries on would call the real mini model. Off for every
+    # test; tests of app/ai/voice_summary.py turn it on and fake voice_summary._ask.
+    monkeypatch.setenv("VOICE_SPOKEN_SUMMARY", "off")
+
+
 # ---------- shared helpers ----------
 
 def signup(client, email="member@example.com", password="password123", first="Mem", last="Ber"):

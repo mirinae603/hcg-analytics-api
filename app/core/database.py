@@ -72,6 +72,15 @@ def get_db():
         db.close()
 
 
+def get_session_factory():
+    """FastAPI dependency — the factory for sessions that outlive the request. A chat turn run
+    on its own thread (app/services/chat_service.TurnRunner) keeps going after the request
+    that started it ends, and get_db closes the request's session then, so the turn opens
+    and closes its own. A dependency, not a direct SessionLocal import, so tests point it at
+    their own database the same way they override get_db."""
+    return SessionLocal
+
+
 def create_all() -> None:
     """Create tables that don't exist yet. Safe to call repeatedly (no-op if present)."""
     # Import models so they're registered on Base.metadata before create_all runs.

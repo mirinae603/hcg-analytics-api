@@ -8,7 +8,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from app.ai import orchestrator, page_context, transcribe, warehouse
+from app.ai import orchestrator, page_context, transcribe, tts, voice_routes, warehouse
+from app.services.chat_service import TurnReply
 
 router = APIRouter()
 
@@ -25,8 +26,11 @@ class ChatReq(BaseModel):
 @router.get("/ai/status")
 def ai_status():
     # voice: whether POST /ai/transcribe is set up, so the chat shows its mic only then.
+    # speech: whether POST /ai/speak is set up (app/ai/tts.py). The key being there at all
+    # tells the chat this server holds voice conversations; false means their replies are
+    # shown on screen instead of spoken.
     return {"configured": orchestrator.has_key(), "model": orchestrator.AZURE_DEPLOYMENT,
-            "voice": transcribe.configured()}
+            "voice": transcribe.configured(), "speech": tts.configured()}
 
 
 @router.get("/ai/mentions")
@@ -46,11 +50,18 @@ def ai_chat(req: ChatReq):
     extra = {"context": ctx} if ctx else {}
 
     def gen():
+        # Nothing is stored here, but the events are the chat routes' own: TurnReply turns a
+        # failure into the same generic error (a partial one once the answer is out) instead
+        # of the exception's text, which can carry SQL or a service's error body.
+        turn = TurnReply("/ai/chat")
         try:
             for ev in orchestrator.answer(req.query, req.history, **extra):
-                yield f"data: {json.dumps(ev)}\n\n"
-        except Exception as e:  # never break the stream ungracefully
-            yield f"data: {json.dumps({'type': 'error', 'text': str(e)})}\n\n"
+                yield f"data: {json.dumps(turn.add(ev))}\n\n"
+        except Exception:  # never break the stream ungracefully
+            yield f"data: {json.dumps(turn.fail())}\n\n"
+        closing = turn.finish()
+        if closing:
+            yield f"data: {json.dumps(closing)}\n\n"
         yield "data: {\"type\": \"end\"}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
@@ -85,3 +96,9 @@ async def ai_transcribe(request: Request, lang: str = Query("en")):
     except transcribe.VoiceError as e:
         raise HTTPException(status_code=e.status, detail=e.message) from None
     return {"text": text}
+
+
+# The voice conversation's audio routes (/ai/speak ...). Included here, in this module's body,
+# so they sit behind the same login as every route above: app/api/api_router.py includes this
+# router with the login dependency after this line has run.
+router.include_router(voice_routes.router)

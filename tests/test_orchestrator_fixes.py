@@ -16,7 +16,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from app.ai import orchestrator as orch
-from app.ai import windows
+from app.ai import speech, windows
 
 
 # ── a scripted fake of the AzureOpenAI client ────────────────────────────────
@@ -467,6 +467,99 @@ def test_late_follow_ups_are_cancelled_after_one_wait(offline, monkeypatch):
     assert not regenerated                                # no second, synchronous call
     assert not [e for e in events if e["type"] == "followups"]
     assert events[-1] == {"type": "done"}
+
+
+# ── the marker after the visuals ─────────────────────────────────────────────
+# A voice turn speaks a checked answer once its visuals are out (voice_reply.SpeechCue), and the
+# follow-up wait above can take FOLLOWUP_WAIT_S, so the engine says "visuals_done" in between.
+class _WatchedFuture:
+    """A follow-up call that is already done. It notes what the turn had sent, and whether the
+    voice cue had spoken, at the moment the turn waited on it."""
+
+    def __init__(self, sent, cue):
+        self.sent, self.cue = sent, cue
+        self.sent_before_wait, self.spoken_before_wait = None, None
+
+    def result(self, timeout=None):
+        self.sent_before_wait = [e["type"] for e in self.sent]
+        self.spoken_before_wait = self.cue.fired
+        return ["Which month was lowest?"]
+
+    def cancel(self):
+        return True
+
+
+def _voice_turn(monkeypatch):
+    """Run one turn as a voice turn's route does (each event through TurnReply, then the cue).
+    Returns (the engine's events, the speech events, the follow-up future)."""
+    from app.ai import voice_reply
+    from app.services.chat_service import TurnReply
+
+    monkeypatch.delenv("AZURE_SPEECH_KEY", raising=False)
+    events, said, cue, turn = [], [], voice_reply.SpeechCue(7), TurnReply("test")
+    fut = _WatchedFuture(events, cue)
+    monkeypatch.setattr(orch, "_start_follow_ups", lambda client, q, ans, results, acc: (fut, ans))
+    for ev in orch.answer("sales trend of keytruda"):
+        events.append(ev)
+        spoken = cue.add(turn.add(ev))
+        if spoken:
+            said.append(spoken)
+    return events, said, fut
+
+
+def test_the_marker_follows_the_last_visual_and_comes_before_the_follow_up_wait(offline, monkeypatch):
+    offline(FakeClient(rounds=[("", [("run_sql", {"sql": _KEYTRUDA_SQL, "purpose": "monthly sales"})]),
+                               ("Keytruda fell from ₹9.68 Cr to ₹7.92 Cr.", [("present", {})])]))
+    events, said, fut = _voice_turn(monkeypatch)
+    types = [e["type"] for e in events]
+    assert types.count("visuals_done") == 1 and events[types.index("visuals_done")] == {"type": "visuals_done"}
+    last_visual = max(i for i, t in enumerate(types) if t in ("chart", "table"))
+    assert types[last_visual] == "table"
+    assert last_visual + 1 == types.index("visuals_done") < types.index("followups") < types.index("done")
+    assert fut.sent_before_wait[-1] == "visuals_done" and fut.spoken_before_wait is True
+    # the reading alone: nothing is added after it, whatever came on screen
+    assert len(said) == 1
+    assert said[0]["text"] == speech.build_speech(speech.TurnResult(text=_final(events)["text"])) == (
+        "Keytruda fell from nine point six eight crore rupees to seven point nine two crore rupees.")
+
+
+def test_an_answer_with_no_rows_is_spoken_before_the_follow_up_wait(offline, monkeypatch):
+    # The case the marker is for: a checked answer with no chart and no table used to be spoken
+    # only once the follow-up chips came, up to FOLLOWUP_WAIT_S after it was on screen.
+    monkeypatch.setattr(orch.warehouse, "run_sql", lambda sql, *a, **k: {
+        "sql": sql, "columns": ["period", "revenue"], "rows": [], "row_count": 0, "truncated": False})
+    offline(FakeClient(rounds=[("", [("run_sql", {"sql": _KEYTRUDA_SQL, "purpose": "monthly sales"})]),
+                               ("Keytruda had no sales in that window.", [("present", {})])]))
+    events, said, fut = _voice_turn(monkeypatch)
+    types = [e["type"] for e in events]
+    at = types.index("answer")
+    assert events[at]["verified"] == "ok"
+    assert types[at:] == ["answer", "visuals_done", "followups", "done"]
+    assert fut.sent_before_wait[-1] == "visuals_done" and fut.spoken_before_wait is True
+    assert len(said) == 1 and said[0]["text"] == "Keytruda had no sales in that window."
+
+
+def test_a_flagged_typed_answer_keeps_its_banner_byte_for_byte(offline, monkeypatch):
+    # The banner became a constant (orchestrator.FLAGGED_CAVEAT) so the voice can take exactly it
+    # off; what a typed turn shows and saves is unchanged. The literal is written out here.
+    monkeypatch.setattr(orch, "MAX_AUDIT_RETRIES", 0)
+    offline(FakeClient(rounds=[("", [("run_sql", {"sql": _KEYTRUDA_SQL, "purpose": "monthly sales"})]),
+                               ("Keytruda fell from ₹9.68 Cr to ₹7.92 Cr.", [("present", {})])],
+                       audits=[{"ok": False, "issue": "UNSUPPORTED", "fix": "check the figures"}]))
+    final = _final(_run("sales trend of keytruda"))
+    assert final["verified"] == "flagged"
+    assert final["text"] == ("⚠️ _I couldn't fully verify these figures against the data — treat them as "
+                             "indicative and double-check before acting on them._\n\n"
+                             "Keytruda fell from ₹9.68 Cr to ₹7.92 Cr.")
+    assert final["text"].startswith(orch.FLAGGED_CAVEAT)
+
+
+def test_a_turn_with_no_visuals_or_follow_ups_to_come_sends_no_marker(offline):
+    # The early exits (nothing to query, the honest failure, the apology) end at once with
+    # "done"; a marker there would say visuals were coming when none were.
+    offline(FakeClient(rounds=[("", ())]))
+    types = [e["type"] for e in _run("hello")]
+    assert types[-2:] == ["answer", "done"] and "visuals_done" not in types
 
 
 # ── column kinds: counts, prices and pre-scaled figures ──────────────────────

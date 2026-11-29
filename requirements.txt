@@ -10,6 +10,11 @@ rich
 email-validator
 
 openai>=1.30.0
+# Called directly by the app (and the tests): app/ai/tts.py (Azure Speech) and
+# app/ai/deadline_http.py (the spoken summary's client: it rebuilds the connection pool of
+# httpx 0.x's transport with its own httpcore network backend, so not past these majors).
+httpx>=0.28,<1
+httpcore>=1.0,<2
 python-dotenv>=1.0.0
 duckdb>=1.0.0
 
@@ -35,5 +40,4 @@ PyJWT>=2.8
 
 # --- Tests ---
 pytest>=8.0
-httpx
 pytest-asyncio

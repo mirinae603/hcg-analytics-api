@@ -9,6 +9,10 @@ silence. Prints OK or the exact reason it failed (wrong key or endpoint, missing
 unsupported API version). The key is never printed; only its length, because a key pasted
 together with the text around it is the commonest mistake (an Azure key is 32 or 84
 characters with no spaces).
+
+When spoken replies are set up (AZURE_SPEECH_KEY, app/ai/tts.py) it also checks Azure AI
+Speech: that the region offers the voice (a free call), then one tiny synthesis ("OK.").
+Like the voice check it runs only once the chat key is there.
 """
 from __future__ import annotations
 
@@ -70,7 +74,9 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         # optional: routing falls back to keyword rules without it
         print(f"embeddings  {embed_d}: FAILED (optional, the chat still works) — {_reason(e)}")
-    return 0 if (_check_voice() and ok) else 1
+    voice_ok = _check_voice()
+    speech_ok = _check_speech()
+    return 0 if (voice_ok and speech_ok and ok) else 1
 
 
 def _silence_wav(seconds: float = 1.0, rate: int = 16000) -> bytes:
@@ -107,6 +113,57 @@ def _check_voice() -> bool:
     except Exception as e:  # noqa: BLE001
         print(f"voice       {cfg.deployment}: FAILED — {_reason(e)}")
         return False
+
+
+# What a refusal from Azure AI Speech most often means, by its HTTP status.
+_SPEECH_HINTS = {401: "the key or the region is wrong",
+                 403: "the key has no access",
+                 400: "the voice name or output format was refused",
+                 429: "rate-limited; the settings themselves are fine"}
+
+
+def _speech_reason(e) -> str:
+    hint = _SPEECH_HINTS.get(e.upstream, "")
+    return f"{e.cause or e.message}{' — ' + hint if hint else ''}"
+
+
+def _check_speech() -> bool:
+    """Spoken replies, read the way POST /ai/speak reads them (app/ai/tts.py). Not set up is
+    not a failure: a voice conversation then shows the reply on screen."""
+    from app.ai import tts
+    cfg = tts.settings()
+    if cfg is None:
+        bad = tts.problem()
+        if bad:
+            print(f"speech      FAILED — {bad} is not valid, so spoken replies are off")
+            return False
+        print("speech      not set up (AZURE_SPEECH_KEY / AZURE_SPEECH_REGION empty): "
+              "conversations show the reply on screen instead")
+        return True
+    raw_key = os.getenv("AZURE_SPEECH_KEY") or ""
+    print(f"speech      region {cfg.region}, voice {cfg.voice}")
+    print(f"speech key  set, {len(cfg.key)} characters"
+          + (" — contains spaces, so more than the key was pasted" if " " in raw_key.strip() else ""))
+    try:
+        names = tts.voice_names(cfg)
+    except tts.SpeechError as e:
+        print(f"speech      voice list: FAILED — {_speech_reason(e)}")
+        return False
+    # A voice missing from the region's list is still tried: the MAI voices (en-IN-Priya:MAI-...)
+    # may not be listed there and still synthesise. Only a failed synthesis is a failure.
+    listed = cfg.voice in names
+    try:
+        audio, _mime = tts.synthesise("OK.", retries=0)
+    except tts.SpeechError as e:
+        locale = "-".join(cfg.voice.split("-")[:2])
+        offered = [n for n in names if n.startswith(locale + "-") and (n.endswith("Neural") or ":" in n)][:5]
+        print(f"speech      {cfg.voice}: FAILED — {_speech_reason(e)}"
+              + ("" if listed else f"; the voice is not in region {cfg.region}'s voice list"
+                 + (f"; {locale} voices there: {', '.join(offered)}" if offered else "")))
+        return False
+    note = "" if listed else "not in the region's voice list; synthesis works; "
+    print(f"speech      {cfg.voice}: OK ({note}{len(audio)} bytes, {cfg.fmt})")
+    return True
 
 
 if __name__ == "__main__":
