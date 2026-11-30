@@ -280,6 +280,167 @@ nothing stored), and the text appears in the chat box for the user to check and 
 3. Check: `python -m app.ai.check_connection` prints a `voice ... OK` line. GET /ai/status then
    says `"voice": true` and the mic appears in the chat.
 
+### Voice conversation in the AI chat
+
+Next to the mic there is a **Talk** button: a hands-free conversation. The browser listens,
+notices when the user stops speaking, sends the clip to POST /ai/transcribe (above), and asks
+the question as a normal chat turn, so the answer, charts, table and badge appear and are saved
+exactly as for a typed question. The moment the question is heard the browser plays a soft
+chime, then shows "Thinking…" while the answer is worked out; nothing is said meanwhile. The
+server writes a short spoken version of the answer (`app/ai/speech.py`) and Azure AI Speech
+reads it aloud with a natural Indian English voice (POST /ai/speak, login required), as soon as
+the answer's charts and table are on screen, without waiting for the follow-up suggestions. A
+short answer (one or two sentences) is read as it is. For a long one (a table, a list, more
+prose) the server has the mini deployment write a summary of the WHOLE answer in one or two
+sentences, its main conclusion and the most important supporting points, the way a colleague
+would sum it up (`app/ai/voice_summary.py`). That is done for every long answer, checked or
+not; no "on screen" line and no caution sentence are said. The model never writes a number: it
+writes the summary with number slots, and code says each slot exactly as the answer writes it, so
+a figure can never be wrong, rounded or made up. Product pack sizes and a hospital's code beside
+its name are left out when that is safe. Code checks the summary, and when none passes within 5
+seconds the answer's first sentence is read, in natural words, as soon as the model's attempts are
+decided (not at the end of the 5 seconds). Then the browser listens for
+the next question. Talk shows
+only when voice input is set up. Without the Speech settings below a conversation still works,
+but the reply is shown on screen instead of spoken. Turn the spoken replies on:
+
+1. In the Azure portal create an **Azure AI Speech** resource in **Central India** (F0 to try it,
+   S0 for production; check the tier's limits on requests per minute and characters a month).
+2. On the Container App, add the secret `azure-speech-key` (the resource's Key 1), the
+   environment variable `AZURE_SPEECH_KEY` referencing that secret, and `AZURE_SPEECH_REGION` =
+   `centralindia`. Optional: `AZURE_SPEECH_VOICE` (default `en-IN-Priya:MAI-Voice-2.1`, Microsoft's
+   MAI Indian English voice, about 1.3 s per reply; `en-IN-NeerjaNeural` is faster, about 0.5 s,
+   but sounds robotic; the Dragon HD voices take 3-5 s) and `AZURE_SPEECH_OUTPUT_FORMAT` (MP3
+   only: `audio-24khz-48kbitrate-mono-mp3`, the default, or `audio-16khz-32kbitrate-mono-mp3`).
+   MAI and HD voices may be billed at a different per-character rate than the neural voices:
+   check Azure Speech pricing.
+3. Check: `python -m app.ai.check_connection` prints a `speech ... OK` line (it runs after the
+   chat key check, so the chat key must be set too). A voice that is missing from the region's
+   voice list but synthesises is reported OK with that note (the MAI voices may not be listed).
+   GET /ai/status then says `"speech": true`.
+4. Cost: Azure bills per character spoken. A spoken reply is under about 450 characters, and
+   only questions that pass the browser's checks (real words, not noise) reach the pipeline.
+5. Data: nothing is stored. The spoken summary of each answer (figures, hospital and brand
+   names, no patient data) is sent to Azure AI Speech in Central India to be read aloud; the
+   audio goes straight back to the browser.
+6. Spoken summaries of long answers. On by default; `VOICE_SPOKEN_SUMMARY=off` on the Container
+   App turns them off (the voice then reads a long answer's first sentence). They use
+   `AZURE_OPENAI_MINI_DEPLOYMENT` (default `gpt-4o-mini`) with the chat's own key and endpoint;
+   nothing else to set up.
+   - Cost: one `gpt-4o-mini` call per long voice answer, checked or not, and a second call when
+     the first reply is rejected and at least 2 s of the 5 s are left (the first call may take
+     at most 2.8 s, so a rejected reply always leaves the second its 2 s). The second call sends
+     about twice the prompt tokens. Estimate 1,700-2,200 prompt tokens (the slot rules, the
+     choosing rules and four examples make the prompt about 1,500 tokens; the answer in slot form
+     and its slot list add the rest) and 70-100 completion tokens a call (the reply is a JSON
+     object: the chosen figures, then the summary); confirm from the log lines. Typed chat and
+     short answers make no call.
+   - Each call has a hard deadline (2.8 s for the first call, what is left for the second). On
+     2026-11-30 two first calls hung 25 s in a DNS lookup on the dev machine's Wi-Fi, which the
+     HTTP timeouts do not cover. So a summary call is one HTTPS POST to the deployment's chat
+     completions (`app/ai/deadline_http.py`, no SDK) that never waits on a lookup once the host
+     is known: addresses are cached, looked up again in the background after 60 s, and a stalled
+     lookup holds a lookup thread of its own (at most 4), never a call's. Every connect, TLS
+     handshake, read and write gets at most the time left, so a call frees its thread by its
+     deadline however the network stalls, and an idle connection is kept warm 60 s between turns.
+     Only the first call after a start waits for a lookup (retried each second, then twice as
+     late); one that gets no address in time ends as `model_error err=ConnectError` and is asked
+     again when 2 s are left. With all 8 call threads taken a call is not made (`busy`, at once).
+   - Data: the question and the answer go to the same Azure OpenAI resource as the chat
+     itself; nothing is stored.
+   - Number slots (`app/ai/voice_slots.py`): code turns every figure of the answer into a slot
+     the model sees instead of the number: `{F1}` a figure (amount, percent, percentage points,
+     count, days, quantity), `{P1}` a date or period (month, year, financial year, quarter, a
+     range of months, "the last three months"), `{N1}` the size of a ranking ("the top {N1}
+     brands") or a rank. The model gets the answer with each figure as its slot, a line saying
+     what kind each slot is (never its value) and the question with its numbers mapped to the
+     answer's slots (`{?}` when the answer does not give that number), and which slot is the
+     same figure as an earlier one (same value, subject and month: two hospitals at 100% are
+     two figures). It replies in JSON mode with the F slots it chose first (at
+     most 4, chosen by the answer's shape: a single value, a ranking, a trend, a comparison),
+     then the summary with slot ids, which may use only the chosen F slots; code fills each
+     slot with the answer's exact figure text and says it on its own.
+     Names that hold digits stay text: hospital codes (HC05), material codes, COVID-19, a
+     product's strength and pack (ZAVIEDGE 2GM/0.5MG INJ VIAL, KEYTRUDA 100 MG INJ), a table's
+     serial column. Offers at the end of an answer ("Would you like ...?") are not shown.
+   - Checks: before a summary is said, code requires every slot to be one shown and written as
+     shown, no unit, scale, sign or month word beside a slot (a slot says its own), each slot
+     used as its kind (only an N slot after "top", a count followed by what it counts), and no
+     number of the model's own in digits or words ("five", "lakh", "half", "twice"); plain
+     sentences (the model is asked for about 35 words; code accepts at most 2 sentences, 50 words
+     once filled and said for the ear, 4 F slots (P and N slots do not count; a count such as
+     "18 hospitals" is an F slot), only the F slots it chose, and 70 words once spoken). Then it rejects only a provable contradiction: a slot said with a hospital,
+     product, segment, month or measure the answer does not give it (read the way a listener
+     hears the summary: the nearest name before "it", ordered pairs "A and B had X and Y",
+     "the latter", "the other hospital"; one segment's or one brand's figure said as the
+     whole); a rise or fall its two slots contradict (out of time order, the other way, two
+     hospitals, a window's total as one end) or that the answer never states for that subject;
+     "highest", "lowest" or "top" the answer does not state (and a slot that is not the largest
+     of its list); a cause, advice, judgement, hedge, "about", a bound before a figure ("over
+     X") or arithmetic the answer does not state, in any form of the word; one value said
+     twice through two slots of one subject and month ("compliance was 98.42%, with 98.42% of
+     the drug cost ..."); when the answer covers a shorter window than the question asked for,
+     that window must be said (the asked one only where the answer's opening labels its months
+     with it: "the last six months (Jun–Aug 2026)"), and the answer's opening "excluding ..."
+     too. When the answer is ambiguous nothing is proven and the summary passes. Two soft
+     checks follow: at least two F slots when the answer's prose has them (`thin`), and not only
+     the answer's first statement when the rest has figures of its own (`top_line`); a summary
+     that fails them is said only when nothing better comes. A two-sentence summary that fails
+     a limit, or a check its first sentence alone passes, has that first sentence said, whole
+     and unedited, when it passes every check with at least one F slot and the dropped sentence
+     has no qualifying word ("but", "excluding", "provisional" ...). A
+     rejected summary (hard or soft) is sent back to the model once with what was wrong, in
+     slot terms (a second call), when at least 2 s are left; an empty reply or a quick error
+     (HTTP 408, 409, 5xx, a dropped connection) is simply asked again; never after a filtered
+     reply, a timeout, a 429 or another 4xx. The best is said: a summary that passed everything,
+     then a first sentence said alone, then one that failed only a soft check; otherwise the
+     answer's first sentence.
+   - Log lines (logger `app.ai.voice_summary`; never the question, the answer, the summary, a
+     slot id, a figure, a name or what the model was told to correct):
+     `voice.summary outcome=spoken attempts=1 checked=yes secs=... read_ms=... words=...
+     figures=... prompt_tokens=... completion_tokens=...` when a summary was said (`read_ms` how
+     long reading the answer's slots took, `figures` how many F slots were said; `attempts=2
+     first_reason=...` after a second call, tokens summed over both; `checked=no` for an answer
+     without a green badge), `outcome=soft reason=top_line|thin` (same fields) when that was
+     said instead, `outcome=first_sentence reason=...` (same fields; the reason is the whole
+     summary's) when its first sentence was said alone, and `voice.summary outcome=fallback reason=... attempts=... checked=...
+     secs=... read_ms=...` when the answer's first sentence was said instead. Reasons: `timeout`
+     (no reply within 5 s, or the first call past its 2.8 s, which is not asked again),
+     `stalled` (the call outlived its deadline by 0.1 s, which only a TLS handshake trickled a
+     byte at a time can do; `err=CallStalled`), `model_error` (the call failed; `err=` class:
+     `HTTPStatusError` with `status=` the HTTP status, e.g. 404 = the mini deployment does not
+     exist on the resource, or `ConnectError`, `RemoteProtocolError` ... for the connection;
+     a timeout is `reason=timeout err=ConnectTimeout|ReadTimeout|WriteTimeout`), `not_configured`
+     (no `AZURE_OPENAI_API_KEY`; logged once), `busy` (the job could not be queued, or every
+     call thread was taken: no call was made; `err=CallsBusy`), `filtered` (content filter), `cut_off`
+     (the reply ran past its token cap), `empty`, `not_json` (not the JSON object of chosen
+     figures and summary), `unknown_slot` (a slot the answer does not
+     show), `malformed_slot` (a slot not written as `{F1}`), `slot_unit` (a unit, scale, sign or
+     month word beside a slot), `slot_kind` (a slot used as another kind of number),
+     `free_number` (a number of the model's own), `format` (markdown, a list, quotes, an emoji),
+     `style` (a question, greeting, sign-off or talk of the screen), `too_long` (past 2
+     sentences or 50 words), `too_many_figures` (past 4 F slots), `unchosen_figure` (an F slot
+     the reply did not choose), `repeated_figure` (one value said twice), `figures` (a slot nobody can
+     read aloud, such as "24/7"), `mismatched_pair`, `direction`, `rank`, `unstated_claim`,
+     `coverage`, `exclusion` (all as above), `too_long_spoken` (past 70 words once spoken),
+     `top_line` and `thin` (the soft checks), `failed` (our own code failed; `ref=` and the
+     stack frames follow). A bad value of the switch logs
+     `voice.summary_setting_invalid name=VOICE_SPOKEN_SUMMARY` once and counts as on.
+   - A minus sign written with a space before its figure ("was - ₹1.20 L", "a change of - 2.30
+     pp") is said "minus"; a list's dash between a name and its figure ("KR - ₹3.12 Cr") is a
+     pause. One that could be either ("Variance - 5%") is not said: the turn falls back to the
+     code reading, or if that cannot be read either, "Sorry, I can't read that answer out loud."
+   - The fixed phrases (GET /ai/speak/phrases/retry and /error, a short apology when a question
+     was not heard or a turn failed) are sent with `Cache-Control: private, no-cache`, so a
+     change of voice is heard at once.
+7. Known limits (version 1, English only):
+   - on an iPhone the reply plays quietly, through the earpiece, while the mic is open;
+   - Bluetooth headsets switch to call-quality audio during a conversation;
+   - the iPhone's silent switch can mute the replies;
+   - the assistant does not listen while it speaks (no interrupting it; use Stop);
+   - a misheard word is sent straight away, without the chance to correct it in the chat box
+     that the mic button gives; the transcript shows as the user's message.
+
 ### Keep AI chats and users across deploys
 
 Users and AI Analyst chat sessions live in the database named by `DATABASE_URL`. Its default

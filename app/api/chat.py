@@ -11,10 +11,10 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
-from app.ai import page_context
+from app.ai import page_context, voice_reply
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models import User
@@ -50,12 +50,29 @@ class PostMessageRequest(BaseModel):
     # Optional, so a client that does not send it (every caller before the page context
     # existed) behaves exactly as before. Read only through _context_dict.
     context: Any = None
+    # "voice" = a question asked in a hands-free voice conversation: the stream adds one
+    # `speech` event with what to say aloud (app/ai/voice_reply.py). Defaulted, so every
+    # existing caller is unaffected; nothing about it is stored.
+    source: str = Field("chat", pattern="^(chat|voice)$")
+
+    @model_validator(mode="after")
+    def _voice_is_quick(self):
+        # The spoken reply is said once the quick orchestrator's visuals are out (its table,
+        # or its `visuals_done` marker); deep mode sends neither in that order, so a voice
+        # turn is quick only.
+        if self.source == "voice" and self.mode != "fast":
+            raise ValueError("A spoken conversation uses quick answers.")
+        return self
 
 
 def _context_dict(req: PostMessageRequest) -> Optional[Dict[str, Any]]:
     # None, not {}, when nothing valid is left: the engine is then called without the
     # keyword at all (see chat_service._answer_events).
     return page_context.normalise(req.context) or None
+
+
+# Labels a voice turn's log lines (chat_service.TurnReply), so a failed one can be told apart.
+_VOICE_ROUTE = "/chat/sessions/{id}/messages/stream (voice)"
 
 
 # Every route below except the stream is a plain `def`, not `async def`. They all do
@@ -125,7 +142,7 @@ async def post_chat_message_stream(
     session_id: int,
     req: PostMessageRequest,
     db: Session = Depends(get_db),
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     """Live-progress counterpart to POST .../messages (above), which is left completely
     untouched. Validates eagerly -- same 404/400 semantics as every other route here --
@@ -141,11 +158,23 @@ async def post_chat_message_stream(
         raise HTTPException(status_code=400, detail="Message text is required")
 
     context = _context_dict(req)
+    # A voice turn also gets its spoken reply: SpeechCue reads the events after TurnReply and
+    # sends one `speech` event once the answer's words are final. The question lets it have a
+    # long answer summarised for the ear (app/ai/voice_summary.py). It never raises, so
+    # it can never stop the stream before the reply is saved.
+    cue = voice_reply.SpeechCue(user.id, question=req.query) if req.source == "voice" else None
+    route = {"route": _VOICE_ROUTE} if cue else {}
 
     def gen():
         for ev in chat_service.stream_message_events(db, session_id, req.query, mode=req.mode,
-                                                     context=context):
+                                                     context=context, **route):
             yield f"data: {json.dumps(ev)}\n\n"
+            said = cue.add(ev) if cue else None
+            if said:
+                yield f"data: {json.dumps(said)}\n\n"
+        last = cue.finish() if cue else None
+        if last:
+            yield f"data: {json.dumps(last)}\n\n"
         yield "data: {\"type\": \"end\"}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",

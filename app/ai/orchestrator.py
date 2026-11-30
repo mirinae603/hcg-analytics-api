@@ -65,6 +65,11 @@ TURN_DEADLINE_S = 120.0
 # How long the end of a turn waits for the follow-up chips that were started in parallel
 # with the audit. They usually arrive first; if not, the answer still ships without them.
 FOLLOWUP_WAIT_S = 10.0
+# The banner put before an answer whose figures the auditor could not confirm (verified
+# "flagged"). One constant, so a voice turn can take exactly this banner off what it says
+# (voice_reply.without_caveat) while the screen keeps it.
+FLAGGED_CAVEAT = ("⚠️ _I couldn't fully verify these figures against the data — treat them as "
+                  "indicative and double-check before acting on them._\n\n")
 # Rotating filler shown before each tool-calling round after the first — that round is a
 # full, non-streamed model completion (several real seconds) with no other visible progress.
 _THINKING_STEPS = ["Thinking it through", "Working out the next step", "Putting the analysis together", "Digging a little deeper"]
@@ -1300,7 +1305,8 @@ def _latest_scope(history: list | None) -> str:
 
 
 def answer(query: str, history: list | None = None, context: dict | None = None):
-    """Generator of SSE event dicts: step / sql / answer / chart / table / verified / done / error.
+    """Generator of SSE event dicts: step / sql / answer / chart / table / visuals_done /
+    followups / done / error.
 
     `context` is the dashboard page the question was asked from (normalised by
     app/ai/page_context in chat.py / router.py, and again by context_line), or None. The body is _answer; this wrapper only times the turn and logs what it cost,
@@ -1899,8 +1905,7 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     # ship looking identical to a clean answer (the frontend badge alone was proven unreliable):
     # bake an explicit caveat into the answer TEXT so the user always sees it.
     if verified == "flagged" and ans and not ans.lstrip().startswith("⚠️"):
-        ans = ("⚠️ _I couldn't fully verify these figures against the data — treat them as "
-               "indicative and double-check before acting on them._\n\n") + ans
+        ans = FLAGGED_CAVEAT + ans
 
     # Ship the answer with gpt-4o's own follow_ups (if any) immediately — do NOT block the
     # answer on the dedicated follow-up call below. The better, grounded follow-ups from the
@@ -1963,6 +1968,13 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     if chart_ref:
         yield {"type": "error", "ref": chart_ref,
                "text": "A chart for this answer couldn't be drawn. (ref %s)" % chart_ref}
+
+    # Every chart and the table for this answer are out. A voice turn speaks an answer once its
+    # charts and table are out, and the follow-up chips below can take up to FOLLOWUP_WAIT_S, so
+    # this marker lets it speak now instead of after that wait (app/ai/voice_reply.py SpeechCue).
+    # It carries nothing to show or save: chat_service.TurnReply sends it on unchanged and the
+    # browser passes over it.
+    yield {"type": "visuals_done"}
 
     # Better, grounded follow-ups (dedicated cheap-model call), delivered after the answer,
     # chart and table have already reached the user, as a patch onto the same message; if

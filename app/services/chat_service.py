@@ -8,11 +8,14 @@
 # only consolidates its SSE-shaped events into one stored reply.
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import queue
 import secrets
+import threading
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -20,6 +23,8 @@ from sqlalchemy import update as _sa_update
 from sqlalchemy.orm import Session
 
 from app.ai import orchestrator
+from app.ai.deep import engine as deep_engine
+from app.core import database
 from app.models import ChatMessage, ChatSession, User
 
 _log = logging.getLogger(__name__)
@@ -386,7 +391,7 @@ _STREAM_ROUTE = "/chat/sessions/{id}/messages/stream"
 
 
 def stream_message_events(db: Session, session_id: int, query: str, mode: str = "fast",
-                          context: Optional[Dict[str, Any]] = None):
+                          context: Optional[Dict[str, Any]] = None, route: str = _STREAM_ROUTE):
     """Generator of SSE-shaped event dicts for a session-backed turn — the live-progress
     counterpart to post_message(). Reuses orchestrator.answer() exactly as post_message
     does (same history, same audit gate), but yields step/sql/answer/chart/table/done AS
@@ -406,6 +411,9 @@ def stream_message_events(db: Session, session_id: int, query: str, mode: str = 
     `context` is the page context after app/ai/page_context.normalise, a plain dict of
     known keys and values. It shapes this one turn only and is never stored: the next
     turn on the same shared session may come from a different page, or a different user.
+
+    `route` only labels this turn's log lines (see TurnReply), so a failed turn can be traced
+    to whoever ran it.
     """
     session = get_session_or_404(db, session_id)
     query = (query or "").strip()
@@ -429,7 +437,7 @@ def stream_message_events(db: Session, session_id: int, query: str, mode: str = 
     db.refresh(user_msg)
     yield {"type": "user_message", "message": _serialize_message(user_msg)}
 
-    turn = TurnReply(_STREAM_ROUTE)
+    turn = TurnReply(route)
     try:
         for ev in _answer_events(engine, query, history, context):
             # Forward every event live — "step"/"done" included, so the UI can show real
@@ -450,6 +458,203 @@ def stream_message_events(db: Session, session_id: int, query: str, mode: str = 
         return
 
     yield {"type": "persisted", "assistant_message": _serialize_message(assistant_msg)}
+
+
+# ---------- a turn on its own thread ----------
+# How many events wait for the reader before the turn pauses for it, and how long it pauses
+# before deciding the reader has stopped reading. A turn sends a few hundred events (deep mode
+# streams its answer a character at a time) and a reader that keeps up holds a handful, so the
+# bound only bites when nobody reads; past the wait the turn stops delivering and carries on
+# to save its reply.
+TURN_QUEUE_MAX = 1024
+TURN_READER_WAIT_S = 30.0
+
+
+class TurnRunner:
+    """One chat turn, run by stream_message_events on a thread of its own with a database
+    session of its own, for a caller that must not lose the reply when it goes away: the voice
+    assistant, whose caller is a connection that can drop mid-turn. The typed chat's stream
+    route still runs stream_message_events on the request itself and is unchanged.
+
+    - The events are stream_message_events' own, in its order and shape. `events()` hands them
+      to one async reader through a bounded, thread-safe queue.
+    - A reader that goes away (a dropped connection, an async for that stops early) only ends
+      the delivery: the turn runs to the end and its reply is saved, through the same
+      stream_message_events code, so the saved message is complete. The worker never waits
+      on a reader for longer than TURN_READER_WAIT_S.
+    - `cancel()` stops the turn. The worker checks between events — the fast engine yields at
+      the start of every tool round — and closes the engine where it stands. That is what
+      happens today to a stream whose client presses Stop: the question stays saved and no
+      reply is saved. Deep mode's workers run several tool rounds without yielding, so they
+      check the same flag themselves (deep_engine.TURN_STOP).
+    - The database session comes from `session_factory` (database.SessionLocal unless given)
+      and the worker closes it. Never the request's session: get_db closes that when the
+      request ends, usually before the turn does.
+
+    An exception outside the engine (the database, say) follows the engine's error protocol:
+    TurnReply.fail logs it with a ref and the reader gets the generic or the partial error."""
+
+    def __init__(self, session_id: int, query: str, *, user: Optional[User] = None,
+                 mode: str = "fast", context: Optional[Dict[str, Any]] = None,
+                 source: str = "chat", session_factory: Optional[Callable[[], Session]] = None):
+        self.session_id = session_id
+        self.query = query
+        self.mode = mode
+        self.context = context
+        # Labels the turn's log lines (TurnReply's route), e.g. "voice".
+        self.source = source
+        # The id only: the User row belongs to the request's session, which closes first.
+        self.user_id = user.id if user is not None else None
+        self._session_factory = session_factory or database.SessionLocal
+        # The saved reply's id, once the turn has saved one.
+        self.message_id: Optional[int] = None
+        self._queue: "queue.Queue[Dict]" = queue.Queue(maxsize=TURN_QUEUE_MAX)
+        self._stop = threading.Event()
+        self._detached = threading.Event()
+        self._finished = threading.Event()
+        self._lock = threading.Lock()
+        # The reader's event loop and its wake-up event, once a reader is reading.
+        self._wake: Optional[tuple] = None
+        self._thread = threading.Thread(target=self._run, name=f"chat-turn-{session_id}", daemon=True)
+
+    def start(self) -> "TurnRunner":
+        self._thread.start()
+        return self
+
+    def cancel(self) -> None:
+        self._stop.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._stop.is_set()
+
+    @property
+    def done(self) -> bool:
+        return self._finished.is_set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        """Block until the turn has finished (saved, cancelled or failed). False on timeout."""
+        return self._finished.wait(timeout)
+
+    async def events(self) -> AsyncIterator[Dict]:
+        """The turn's events, as they happen, for one reader. Ends when the turn has finished
+        and everything sent has been read. Leaving early (break, aclose, a cancelled task)
+        detaches the reader without stopping the turn; call cancel() to stop it."""
+        with self._lock:
+            if self._wake is not None:
+                raise RuntimeError("a turn has one reader")
+            self._wake = (asyncio.get_running_loop(), asyncio.Event())
+        wake = self._wake[1]
+        try:
+            while True:
+                wake.clear()
+                # Read before the queue: everything the worker sends, it sends before it
+                # finishes, so a finished turn with an empty queue has nothing more to come.
+                over = self._finished.is_set() or self._detached.is_set()
+                try:
+                    ev = self._queue.get_nowait()
+                except queue.Empty:
+                    if over:
+                        return
+                    await wake.wait()
+                    continue
+                yield ev
+        finally:
+            self._detach()
+
+    # ── the worker ──
+    def _run(self) -> None:
+        # This thread's own context, so two turns at once never see each other's flag.
+        deep_engine.TURN_STOP.set(self._stop)
+        db = self._session_factory()
+        events = None
+        answered = False
+        try:
+            events = stream_message_events(db, self.session_id, self.query, mode=self.mode,
+                                           context=self.context, route=self.source)
+            for ev in events:
+                if self._stop.is_set():
+                    break
+                t = ev.get("type")
+                if t == "answer":
+                    answered = _has_text(ev.get("text"))
+                elif t == "persisted":
+                    self.message_id = ev["assistant_message"]["id"]
+                self._deliver(ev)
+        except HTTPException as e:
+            # The session was deleted, or the question was empty: what the routes refuse with
+            # a 404 or a 400 before a stream starts. The detail is written for the user.
+            self._deliver({"type": "error", "text": e.detail})
+        except Exception:
+            failed = TurnReply(self.source)
+            failed.answered = answered
+            self._deliver(failed.fail())
+        finally:
+            # Each step on its own: a cleanup that raised once skipped the rest, so the
+            # session leaked, the turn never finished and its reader waited for ever.
+            try:
+                if events is not None:
+                    # A cancelled turn's engine is closed here, at the yield it stopped on.
+                    events.close()
+            except Exception:
+                _log.exception("chat.turn_runner_close_failed source=%s session=%s",
+                               self.source, self.session_id)
+            finally:
+                try:
+                    db.close()
+                except Exception:
+                    _log.exception("chat.turn_runner_db_close_failed source=%s session=%s",
+                                   self.source, self.session_id)
+                finally:
+                    outcome = "saved" if self.message_id is not None else (
+                        "cancelled" if self._stop.is_set() else "not saved")
+                    _log.info("chat.turn_runner source=%s session=%s user=%s mode=%s outcome=%s",
+                              self.source, self.session_id, self.user_id, self.mode, outcome)
+                    self._finished.set()
+                    self._notify()
+
+    def _deliver(self, ev: Dict) -> None:
+        if self._detached.is_set():
+            return
+        try:
+            self._queue.put(ev, timeout=TURN_READER_WAIT_S)
+        except queue.Full:
+            _log.warning("chat.turn_reader_stalled source=%s session=%s waited=%.0fs",
+                         self.source, self.session_id, TURN_READER_WAIT_S)
+            self._detached.set()
+            self._notify()
+            return
+        self._notify()
+
+    def _notify(self) -> None:
+        wake = self._wake
+        if wake is None:
+            return
+        loop, event = wake
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:  # the reader's event loop has closed: nobody is reading
+            self._detached.set()
+
+    def _detach(self) -> None:
+        self._detached.set()
+        # Empty the queue, so a worker waiting for room goes on now, not after the wait.
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                return
+
+
+def start_turn(session_id: int, user: Optional[User], query: str, mode: str = "fast",
+               context: Optional[Dict[str, Any]] = None, source: str = "chat",
+               session_factory: Optional[Callable[[], Session]] = None) -> TurnRunner:
+    """Run one chat turn on its own thread (see TurnRunner) and return its runner, already
+    started: `async for ev in runner.events()` reads it, `runner.cancel()` stops it. Check the
+    session and the query first, as the stream route does, so a bad request gets a 404/400
+    instead of a turn."""
+    return TurnRunner(session_id, query, user=user, mode=mode, context=context, source=source,
+                      session_factory=session_factory).start()
 
 
 def post_message(db: Session, session_id: int, query: str,

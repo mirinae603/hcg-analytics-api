@@ -37,7 +37,8 @@ from __future__ import annotations
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from threading import Lock
+from contextvars import ContextVar
+from threading import Event, Lock
 
 from app.ai import charts, page_context, resolve as resolver, scope, warehouse
 from app.ai.deep import answer_gate, verifier, capability, llm, sanity, schemas, shapes, tools
@@ -47,6 +48,13 @@ MAX_ROUNDS = 2          # investigate → critique → (one more investigate) �
 PARALLEL = 4            # Azure rate limits bite harder than the CPU does
 ROW_CAP = 200
 MAX_TOOL_STEPS = 8      # a worker that hasn't found it in eight looks isn't going to
+
+# The caller's "stop this turn" flag, set on the thread that runs the turn
+# (app/services/chat_service.TurnRunner), or None. Whoever stops reading this generator
+# closes it at its next yield, which is enough between phases; but a wave of workers runs on
+# its own threads for up to MAX_TOOL_STEPS model calls each without yielding once, so each
+# worker also checks the flag before every tool round.
+TURN_STOP: ContextVar[Event | None] = ContextVar("deep_turn_stop", default=None)
 
 # Capitalised words that name nothing in a warehouse — probing these wastes a round-trip
 # and binds noise.
@@ -630,6 +638,9 @@ def _answer_once(query: str, history: list | None = None, context: dict | None =
     # the "this is NOT a product" rule.
     lessons: list[str] = []
     lesson_lock = Lock()
+    # Read here, on the turn's own thread: the workers below run on pool threads, which do
+    # not see the turn's context variables, so they share this one object instead.
+    turn_stop = TURN_STOP.get()
 
     # ── PHASE 1 · FRAME ──────────────────────────────────────────────────────
     yield {"type": "step", "text": "Framing the question"}
@@ -977,6 +988,8 @@ def _answer_once(query: str, history: list | None = None, context: dict | None =
         seen_calls: dict[str, dict] = {}
 
         for _step in range(MAX_TOOL_STEPS):
+            if turn_stop is not None and turn_stop.is_set():
+                return {"sub": sub, "skipped": "the turn was stopped"}
             try:
                 resp = llm.chat(cl, model=llm.model_for("sql"), temperature=0,
                                 messages=msgs, tools=tools.SPECS, tool_choice="auto")

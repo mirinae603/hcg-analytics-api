@@ -328,3 +328,39 @@ def test_a_chart_that_fails_leaves_the_other_charts_and_the_table(client, admin_
     ref = _REF.search(error["text"]).group(0)[5:-1]
     assert any(ref in r.getMessage() and r.exc_info and _SECRET in str(r.exc_info[1])
                for r in caplog.records)
+
+
+# ── the marker after the visuals ──────────────────────────────────────────────
+# The quick engine sends {"type": "visuals_done"} once its charts and table are out, so a voice
+# turn can speak before the follow-up chips (app/ai/voice_reply.py SpeechCue). A typed turn must
+# not change because of it: every route sends it on as it is, and nothing about it is saved.
+_MARKER = {"type": "visuals_done"}
+_MARKED_TURN = (_ANSWER, {"type": "chart", "plotly": _FIG_A}, {"type": "table", "table": _TABLE, "note": ""},
+                _MARKER, {"type": "followups", "options": ["Split this by month"]})
+
+
+def _live(events):
+    """A stream's events without the two that carry database ids and times."""
+    return [e for e in events if e["type"] not in ("user_message", "persisted")]
+
+
+def _every_route(client, headers):
+    events, saved = _stream(client, headers)
+    persisted = next(e for e in events if e["type"] == "persisted")["assistant_message"]["content"]
+    return _live(events), saved, persisted, _post(client, headers), _ai_chat(client, headers)
+
+
+def test_a_typed_turn_is_the_same_with_or_without_the_marker(client, admin_headers, monkeypatch):
+    _engine(monkeypatch, *_MARKED_TURN)
+    live, saved, persisted, blocking, ai_chat = _every_route(client, admin_headers)
+    _engine(monkeypatch, *(e for e in _MARKED_TURN if e is not _MARKER))
+    live0, saved0, persisted0, blocking0, ai_chat0 = _every_route(client, admin_headers)
+    # sent on untouched, in its place, by the stream and by POST /ai/chat
+    for sent, sent0 in ((live, live0), (ai_chat, ai_chat0)):
+        at = sent.index(_MARKER)
+        assert [e["type"] for e in sent[at - 1:at + 2]] == ["table", "visuals_done", "followups"]
+        assert sent[:at] + sent[at + 1:] == sent0
+    # and never saved: the reply is byte for byte what it was without it
+    for reply, reply0 in ((saved, saved0), (persisted, persisted0), (blocking, blocking0)):
+        assert json.dumps(reply) == json.dumps(reply0) and "visuals_done" not in json.dumps(reply)
+    assert saved["options"] == ["Split this by month"] and saved["charts"] == [_FIG_A]

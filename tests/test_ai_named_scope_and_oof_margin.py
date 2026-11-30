@@ -92,6 +92,31 @@ def test_spans_give_the_longest_name_its_words():
     assert hospitals.mentioned("KR vs KR Bangalore vs KR") == [("KR", ("HC05",)), ("KR BANGALORE", ("HC05",))]
 
 
+@pytest.mark.parametrize("text, found", [
+    # the aliases first, so a city written in one hospital's name stays that hospital
+    ("At HCG DR, Bangalore, the loss was ₹62.0 K.", [("DR, Bangalore", ("HC06",))]),
+    # units and names only the hospital map knows, by name, by part of a name or by plant code
+    ("| Milann - HSR | ₹1.10 L |", [("Milann - HSR", ("BH06",))]),
+    ("BH06 lost ₹1.10 L.", [("BH06", ("BH06",))]),
+    ("HCG MNR Cancer Centre lost ₹1.10 L.", [("HCG MNR Cancer Centre", ("HC26",))]),
+    ("HCG Manavata Cancer Centre lost ₹1.10 L.", [("HCG Manavata Cancer Centre", ("HM03", "HM04"))]),
+    ("Milann lost ₹1.10 L.", [("Milann", ("BH02", "BH03", "BH06", "BH09", "BH10"))]),
+    # a common word, a doctor's title, a code no hospital has, a generic part of a name: none
+    ("A Dr. title, the City data on a Sun day at the cancer centre; HC99 is not a plant.", []),
+])
+def test_named_finds_every_hospital_the_map_names(text, found):
+    if not hospitals._rows():
+        pytest.skip("hospital_map.csv not present")
+    assert [(text[s:e], codes) for s, e, codes in hospitals.named(text)] == found
+
+
+def test_plant_codes_cover_the_map_and_the_aliases():
+    codes = hospitals.plant_codes()
+    assert {"HC05", "HC06", "HC40"} <= codes
+    if hospitals._rows():
+        assert set(hospitals._rows()) <= codes and "BH06" in codes
+
+
 # ── 2. out-of-formulary margin missed: the right measure ──────────────────────
 TOP10 = "Top 10 out-of-formulary brands by margin missed in Aug 2026 as a table"
 
