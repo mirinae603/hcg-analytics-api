@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import settings
 from app.main import app
@@ -29,6 +30,7 @@ OPEN_ROUTES = {("GET", "/health"), ("POST", "/signin"), ("POST", "/signup")}
     ("GET", "/ai/status"),
     ("GET", "/ai/mentions"),
     ("POST", "/ai/chat"),
+    ("POST", "/ai/voice-live/ticket"),
 ])
 def test_data_routes_refuse_a_caller_without_a_token(anon_client, method, path):
     r = anon_client.request(method, path, json={"query": "hi"} if method == "POST" else None)
@@ -38,6 +40,17 @@ def test_data_routes_refuse_a_caller_without_a_token(anon_client, method, path):
 def test_data_routes_refuse_a_forged_token(anon_client):
     r = anon_client.get("/meta/plants", headers=bearer("this-is-not-a-jwt"))
     assert r.status_code == 401
+
+
+def test_the_live_voice_socket_needs_a_ticket_that_needs_a_login(anon_client):
+    # The schema walk below cannot see a WebSocket route, so the socket is checked here: it is
+    # outside the login dependency (a browser cannot send the header on a WebSocket), and opens
+    # only with a ticket from POST /ai/voice-live/ticket, which needs the login (above).
+    with anon_client.websocket_connect("/ai/voice-live/socket", headers={"origin": "http://localhost:3000"}) as ws:
+        ws.send_text('{"type": "start", "ticket": "v1.not-a.ticket"}')
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_json()
+    assert e.value.code == 4401
 
 
 def test_health_stays_open(anon_client):

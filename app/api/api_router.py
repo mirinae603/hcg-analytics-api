@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 
 from app.api import kpi_generic, sales_forecast_kpi, replenishment_and_aging_risk
 from app.api import dashboard_summary, legacy_kpi, authenticate, chat, formulary, spend, brand_rules, consumables
-from app.api import purchase_insights, revenue, exports, executive
+from app.api import purchase_insights, revenue, exports, executive, voice_live_ws
 from app.ai import router as ai_router
 from app.core.deps import get_current_user
 
@@ -54,3 +54,9 @@ api_router.include_router(ai_router.router, dependencies=_login, tags=["AI Analy
 
 # AI Analyst chat persistence — sessions/messages, common/shared across all logged-in users.
 api_router.include_router(chat.router, tags=["AI Chat Sessions"])
+
+# The live voice conversation's WebSocket. Deliberately WITHOUT _login: HTTPBearer cannot run on
+# a WebSocket (a browser cannot send the header there, and a token never goes in a URL). The
+# route checks the Origin, then a single-use ticket from POST /ai/voice-live/ticket (which does
+# need the login), then the user, itself (app/api/voice_live_ws.py).
+api_router.include_router(voice_live_ws.router, tags=["AI Voice Live"])

@@ -95,11 +95,16 @@ def admin_headers(admin_token):
 
 
 @pytest.fixture(autouse=True)
-def _no_spoken_summaries(monkeypatch):
-    # app.main loads .env, so the real AZURE_OPENAI_API_KEY can be in the environment, and a
-    # voice-turn test with spoken summaries on would call the real mini model. Off for every
-    # test; tests of app/ai/voice_summary.py turn it on and fake voice_summary._ask.
-    monkeypatch.setenv("VOICE_SPOKEN_SUMMARY", "off")
+def _no_voice_live(monkeypatch):
+    # app.main loads .env, so the real Speech key can be in the environment, and a live voice
+    # conversation would open a real (billed) Voice Live session. No test may connect: a test of
+    # the live conversation passes its own fake connection.
+    from app.ai import voice_live_session
+
+    async def _refused(_cfg):
+        raise AssertionError("a test tried to connect to Azure Voice Live")
+
+    monkeypatch.setattr(voice_live_session, "connect", _refused)
 
 
 # ---------- shared helpers ----------

@@ -1,22 +1,23 @@
 # tests/test_voice_routes.py — the voice conversation's server side through the real app: GET
-# /ai/status's "speech" key, POST /ai/speak, the fixed phrases, the chat stream's `speech` event
-# for "source": "voice", and the speech lines of python -m app.ai.check_connection. Azure AI
-# Speech is a fake that records what it was asked to say; the orchestrator is a scripted fake.
+# /ai/status's "speech" and "live" keys, POST /ai/speak, the fixed phrases, POST
+# /ai/voice-live/ticket, the chat stream's `speech` event for "source": "voice" (with the analysis
+# model's spoken summary, checked), and the speech and live voice lines of python -m
+# app.ai.check_connection. Azure AI Speech is a fake that records what it was asked to say, Voice
+# Live a fake connection; the orchestrator is a scripted fake.
 from __future__ import annotations
 
 import json
-import threading
 
 import httpx
 import pytest
 
-from app.ai import check_connection, tts
+from app.ai import check_connection, tts, voice_live_session, voice_live_ticket
 from app.ai import speech as S
 from app.ai import voice_reply as V
-from app.ai import voice_summary as VS
+from app.ai.voice_live_speech import FLAGGED_LEAD
 from app.models import User
 from tests.conftest import ADMIN_EMAIL, bearer, signup_and_approve
-from tests.test_voice_summary import as_json
+from tests.test_voice_summary import WHOLE_SAID, WRITTEN
 
 KEY = "speech-test-key-0123456789abcdef"
 MP3 = b"ID3" + b"\x00" * 64
@@ -26,8 +27,8 @@ TABLE = {"type": "table", "table": {"title": "t", "columns": [], "rows": [{"a": 
 MARKER = {"type": "visuals_done"}
 
 
-def answer(text=KR, verified="ok"):
-    return {"type": "answer", "text": text, "verified": verified, "options": ["Next?"], "scope": "s"}
+def answer(text=KR, verified="ok", **kw):
+    return {"type": "answer", "text": text, "verified": verified, "options": ["Next?"], "scope": "s", **kw}
 
 
 class FakeSpeech:
@@ -79,6 +80,43 @@ def test_status_always_has_a_speech_flag(client, speech_off, monkeypatch):
     monkeypatch.setenv("AZURE_SPEECH_KEY", KEY)
     monkeypatch.setenv("AZURE_SPEECH_REGION", "centralindia")
     assert client.get("/ai/status").json()["speech"] is True
+
+
+@pytest.fixture()
+def live_on(monkeypatch):
+    monkeypatch.setenv("AZURE_SPEECH_KEY", KEY)
+    monkeypatch.setenv("AZURE_SPEECH_REGION", "centralindia")
+    for name in ("VOICE_LIVE", "AZURE_VOICELIVE_MODEL", "AZURE_VOICELIVE_VOICE", "AZURE_VOICELIVE_API_VERSION",
+                 "AZURE_VOICELIVE_ENDPOINT", "AZURE_VOICELIVE_KEY", "VOICE_LIVE_IDLE_S", "VOICE_LIVE_MAX_S",
+                 "VOICE_LIVE_MAX_CONVERSATIONS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_status_says_whether_the_live_conversation_is_set_up(client, live_on, monkeypatch):
+    assert client.get("/ai/status").json()["live"] is True
+    monkeypatch.setenv("VOICE_LIVE", "off")
+    assert client.get("/ai/status").json()["live"] is False
+    monkeypatch.delenv("VOICE_LIVE")
+    monkeypatch.delenv("AZURE_SPEECH_KEY")
+    assert client.get("/ai/status").json()["live"] is False
+
+
+# ---------- POST /ai/voice-live/ticket ----------
+def test_a_ticket_is_issued_to_the_signed_in_user(client, live_on, admin_id):
+    r = client.post("/ai/voice-live/ticket")
+    assert r.status_code == 200 and r.json()["expires_in"] == voice_live_ticket.TICKET_TTL_S == 30
+    assert set(r.json()) == {"ticket", "expires_in"}
+    assert voice_live_ticket.redeem(r.json()["ticket"]) == admin_id
+
+
+def test_no_ticket_when_live_voice_is_not_set_up(client, live_on, monkeypatch):
+    monkeypatch.setenv("VOICE_LIVE", "off")
+    r = client.post("/ai/voice-live/ticket")
+    assert r.status_code == 503 and r.json()["detail"] == "Live voice isn't set up on this server."
+
+
+def test_a_ticket_needs_a_login(anon_client, live_on):
+    assert anon_client.post("/ai/voice-live/ticket").status_code == 401
 
 
 # ---------- POST /ai/speak ----------
@@ -182,8 +220,12 @@ def test_a_phrase_tts_failure_is_502(client, speech_on):
 
 
 # ---------- the chat stream ----------
-def script(monkeypatch, *events, raise_at=None):
-    def _answer(query, history=None):
+def script(monkeypatch, *events, raise_at=None, calls=None):
+    """The orchestrator, replaced by `events`. `calls` (a list) records the keywords each call
+    was given."""
+    def _answer(query, history=None, **kw):
+        if calls is not None:
+            calls.append(kw)
         for i, ev in enumerate(events):
             if raise_at == i:
                 raise RuntimeError("engine blew up")
@@ -260,14 +302,14 @@ def test_bad_source_or_a_deep_voice_turn_is_422(client, body):
         assert "A spoken conversation uses quick answers." in r.text
 
 
-def test_a_flagged_answer_is_spoken_with_its_figures_and_no_caution(client, speech_on, monkeypatch):
-    # The screen keeps the ⚠️ banner; the voice says the answer's figures, every one of them a
-    # figure the answer states, and no warning sentence.
+def test_a_flagged_answer_is_spoken_after_the_warning_without_the_banner(client, speech_on, monkeypatch):
+    # The screen keeps the ⚠️ banner; the voice says that the figures could not be double-checked,
+    # then the answer's figures, every one of them a figure the answer states.
     from app.ai import orchestrator
     script(monkeypatch, answer(text=orchestrator.FLAGGED_CAVEAT + KR, verified="flagged"), TABLE, {"type": "done"})
     sid, events = stream(client, {"source": "voice"})
     (said,) = speeches(events)
-    assert said["text"] == S.build_speech(S.TurnResult(text=KR))
+    assert said["text"] == f"{FLAGGED_LEAD} {S.build_speech(S.TurnResult(text=KR))}"
     assert "ninety-eight point four two percent" in said["text"] and "verify" not in said["text"]
     saved = client.get(f"/chat/sessions/{sid}").json()["messages"][1]["content"]
     assert saved["text"].startswith(orchestrator.FLAGGED_CAVEAT)          # the screen keeps it
@@ -281,7 +323,7 @@ def test_an_engine_that_raises_speaks_the_apology(client, speech_on, monkeypatch
 
 
 def test_a_cue_that_fails_still_saves_the_reply(client, speech_on, monkeypatch):
-    def broken(_):
+    def broken(*_a, **_k):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(S, "build_speech", broken)
@@ -323,108 +365,73 @@ def test_what_is_said_matches_the_saved_reply(client, speech_off, monkeypatch, n
     assert said["text"] == S.build_speech(S.TurnResult.from_reply(saved))
 
 
-# ---------- the spoken summary of a long answer ----------
-# A long checked answer (a table), so the code reading would cut it, and what the fake model says.
+# ---------- the spoken summary the analysis model writes ----------
+# A long checked answer (a table), so the code reading would cut it (tests/test_voice_summary.py's
+# MAIN), and the summary the analysis model writes with it, in figures.
 LONG = ("Formulary compliance at HCG KR, Bangalore in Aug-26 was 98.42%, with ₹300.21 Cr spent on "
         "formulary drugs. Out-of-formulary spend rose 1.2 pp to ₹43.69 L across 3 hospitals.\n\n"
-        "| Hospital | Compliance |\n|---|---|\n| KR | 98.42% |\n| HC05 | 97.10% |")
-# A summary of the whole answer, as the model writes it: in slot form (app/ai/voice_slots.py), each
-# figure as the answer's slot, sent as the JSON object of JSON mode (as_json). It passes every
-# check, the soft ones too, so one call is made.
-SUMMARY = ("Out-of-formulary spend rose {F3} to {F4} across {F5} hospitals, and formulary compliance at "
-           "HCG KR, Bangalore in {P1} was {F1}.")
-SUMMARY_SAID = ("Out-of-formulary spend rose one point two percentage points to forty-three point six nine lakh "
-                "rupees across three hospitals, and formulary compliance at H C G K R, Bangalore in August "
-                "twenty twenty-six was ninety-eight point four two percent.")
-LONG_TURN = [answer(text=LONG), CHART, TABLE, MARKER, {"type": "followups", "options": ["a"]}, {"type": "done"}]
-
-
-class FakeMini:
-    """Stands in for voice_summary._ask: records each call; waits on `hold` when it is set."""
-
-    def __init__(self):
-        self.calls: list[str] = []
-        self.hold = None
-
-    def __call__(self, question, answer, timeout, history=None):
-        self.calls.append(question)
-        if self.hold is not None:
-            self.hold.wait(5)
-        return as_json(SUMMARY), "stop", None
-
-
-@pytest.fixture()
-def mini(monkeypatch):
-    monkeypatch.setenv(VS.SWITCH, "on")
-    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key-not-real")
-    fake = FakeMini()
-    monkeypatch.setattr(VS, "_ask", fake)
-    return fake
+        "| Hospital | Compliance |\n|---|---|\n| KR | 98.42% |\n| HC06 | 97.10% |")
+LONG_TURN = [answer(text=LONG, voice_summary=WRITTEN), CHART, TABLE, MARKER, {"type": "followups", "options": ["a"]},
+             {"type": "done"}]
 
 
 def reading(text=LONG):
     return S.build_speech(S.TurnResult(text=text))
 
 
-def test_a_long_voice_answer_speaks_its_summary_where_the_reading_was(client, speech_off, mini, monkeypatch):
-    script(monkeypatch, *LONG_TURN)
+def test_a_voice_turn_asks_for_a_summary_and_speaks_it_at_the_marker(client, speech_off, monkeypatch):
+    calls = []
+    script(monkeypatch, *LONG_TURN, calls=calls)
     sid, events = stream(client, {"source": "voice"})
+    assert calls == [{"voice": True}]
     types = [e["type"] for e in events]
-    assert types.count("speech") == 1 and mini.calls == ["q"]
-    assert types.index("table") + 1 == types.index("speech") < types.index("visuals_done") \
-        < types.index("followups") < types.index("done") < types.index("persisted")
+    assert types.count("speech") == 1
+    assert types.index("table") < types.index("visuals_done") and types.index("visuals_done") + 1 == \
+        types.index("speech") < types.index("followups") < types.index("done") < types.index("persisted")
     (said,) = speeches(events)
-    assert said == {"type": "speech", "text": SUMMARY_SAID, "audio": False}
-    # The saved reply is what a typed question saves.
+    assert said == {"type": "speech", "text": WHOLE_SAID, "audio": False}
+    # The summary never reaches the browser, and the saved reply is what a typed question saves.
+    assert "voice_summary" not in json.dumps(events)
     voice = client.get(f"/chat/sessions/{sid}").json()["messages"][1]["content"]
     typed_sid, _ = stream(client, {"source": "chat"})
     typed = client.get(f"/chat/sessions/{typed_sid}").json()["messages"][1]["content"]
-    assert voice == typed and "speech" not in json.dumps(voice)
+    assert voice == typed and "speech" not in json.dumps(voice) and "voice_summary" not in json.dumps(voice)
 
 
-def test_typed_chat_never_asks_for_a_summary(client, speech_off, mini, monkeypatch):
-    script(monkeypatch, *LONG_TURN)
+def test_the_summary_written_again_is_said_from_the_marker_and_never_shown_or_saved(client, speech_off, monkeypatch):
+    first = "Formulary compliance at HCG KR, Bangalore in Aug-26 was 98.4%."      # not said: not in the answer
+    script(monkeypatch, answer(text=LONG, voice_summary=first), CHART, TABLE, {**MARKER, "voice_summary": WRITTEN},
+           {"type": "done"})
+    sid, events = stream(client, {"source": "voice"})
+    assert [s["text"] for s in speeches(events)] == [WHOLE_SAID]
+    assert "voice_summary" not in json.dumps(events)
+    saved = client.get(f"/chat/sessions/{sid}").json()["messages"][1]["content"]
+    assert "voice_summary" not in json.dumps(saved) and WRITTEN not in json.dumps(saved, ensure_ascii=False)
+
+
+def test_typed_chat_never_asks_for_a_summary(client, speech_off, monkeypatch):
+    calls = []
+    script(monkeypatch, answer(text=LONG), CHART, TABLE, {"type": "done"}, calls=calls)
     for body in ({}, {"source": "chat"}):
         _, events = stream(client, body)
         assert speeches(events) == []
     with client.stream("POST", "/ai/chat", json={"query": "q", "history": []}) as r:
         assert r.status_code == 200
         assert any('"type": "answer"' in line for line in r.iter_lines())
-    assert mini.calls == []
+    assert calls == [{}, {}, {}]
 
 
-def test_a_slow_model_still_speaks_the_reading_and_saves_the_reply(client, speech_off, mini, monkeypatch):
-    monkeypatch.setattr(VS, "VOICE_SUMMARY_BUDGET_S", 0.4)
-    monkeypatch.setattr(VS, "MIN_CALL_S", 0.05)
-    mini.hold = threading.Event()
-    script(monkeypatch, *LONG_TURN)
-    try:
-        _, events = stream(client, {"source": "voice"})
-    finally:
-        mini.hold.set()
-    assert [s["text"] for s in speeches(events)] == [reading()]
-    assert mini.calls == ["q"] and events[-1]["type"] == "persisted"
-
-
-def test_with_summaries_off_the_reading_is_said_and_no_call_made(client, speech_off, mini, monkeypatch):
-    monkeypatch.setenv(VS.SWITCH, "off")
-    script(monkeypatch, *LONG_TURN)
+@pytest.mark.parametrize("written", [None, "Formulary compliance at HCG KR, Bangalore in Aug-26 was 98.4%."])
+def test_without_a_summary_that_passes_the_reading_is_said(client, speech_off, monkeypatch, written):
+    script(monkeypatch, answer(text=LONG, voice_summary=written), CHART, TABLE, MARKER, {"type": "done"})
     _, events = stream(client, {"source": "voice"})
     assert [s["text"] for s in speeches(events)] == [reading()]
-    assert mini.calls == []
 
 
-def test_a_long_unchecked_voice_answer_is_summarised_too(client, speech_off, mini, monkeypatch):
-    script(monkeypatch, answer(text=LONG, verified=None), CHART, TABLE, MARKER, {"type": "done"})
-    _, events = stream(client, {"source": "voice"})
-    assert [s["text"] for s in speeches(events)] == [SUMMARY_SAID] and mini.calls == ["q"]
-
-
-def test_a_short_voice_answer_makes_no_call(client, speech_off, mini, monkeypatch):
+def test_a_short_voice_answer_without_a_summary_is_read_whole(client, speech_off, monkeypatch):
     script(monkeypatch, answer(), CHART, MARKER, {"type": "done"})
     _, events = stream(client, {"source": "voice"})
     assert [s["text"] for s in speeches(events)] == [reading(KR)]
-    assert mini.calls == []
 
 
 # ---------- python -m app.ai.check_connection: the speech lines ----------
@@ -533,4 +540,56 @@ def test_check_connection_runs_the_speech_check_after_the_voice_check(monkeypatc
     import inspect
     src = inspect.getsource(check_connection.main)
     assert "voice_ok = _check_voice()" in src and "speech_ok = _check_speech()" in src
-    assert "return 0 if (voice_ok and speech_ok and ok) else 1" in src
+    assert "live_ok = _check_voice_live()" in src
+    assert "return 0 if (voice_ok and speech_ok and live_ok and ok) else 1" in src
+
+
+# ---------- python -m app.ai.check_connection: the live voice line ----------
+class CheckUpstream:
+    """A Voice Live connection for the check: session.created at once, then `reply` to the
+    session.update."""
+
+    def __init__(self, reply):
+        self.events = [{"type": "session.created"}]
+        self.reply, self.sent, self.closed = reply, [], False
+
+    async def send(self, event):
+        self.sent.append(event)
+        self.events.append(self.reply)
+
+    async def recv(self):
+        return self.events.pop(0)
+
+    async def close(self):
+        self.closed = True
+
+
+def test_check_voice_live_not_set_up_is_fine(monkeypatch, capsys):
+    monkeypatch.setenv("VOICE_LIVE", "off")
+    assert check_connection._check_voice_live() is True
+    assert "live voice  not set up" in capsys.readouterr().out
+
+
+def test_check_voice_live_names_an_invalid_variable_never_its_value(live_on, monkeypatch, capsys):
+    monkeypatch.setenv("AZURE_VOICELIVE_MODEL", "bad model/with spaces")
+    assert check_connection._check_voice_live() is False
+    out = capsys.readouterr().out
+    assert "AZURE_VOICELIVE_MODEL is not valid" in out and "bad model" not in out
+
+
+@pytest.mark.parametrize("reply, ok, line", [
+    ({"type": "session.updated"}, True, "live voice  microsoft-realtime-flash-1 with en-IN-Priya:MAI-Voice-2.1-Flash: OK"),
+    ({"type": "error", "error": {"code": "invalid_model", "message": "Model X is not supported."}}, False,
+     "live voice  FAILED — Voice Live refused the session: invalid_model"),
+])
+def test_check_voice_live_opens_a_session_and_has_it_accepted(live_on, monkeypatch, capsys, reply, ok, line):
+    upstream = CheckUpstream(reply)
+
+    async def connect(_cfg):
+        return upstream
+
+    monkeypatch.setattr(voice_live_session, "connect", connect)
+    assert check_connection._check_voice_live() is ok
+    out = capsys.readouterr().out
+    assert line in out and KEY not in out and "not supported" not in out
+    assert upstream.sent[0]["type"] == "session.update" and upstream.closed

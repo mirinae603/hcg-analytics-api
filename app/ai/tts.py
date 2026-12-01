@@ -72,11 +72,14 @@ MAX_PARALLEL = 8
 RETRY_PAUSE_S = 0.25
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
-_REGION = re.compile(r"^[a-z0-9]{3,32}$")
+# An Azure region name. Public: the live voice (app/ai/voice_live_config.py) reads the same
+# AZURE_SPEECH_REGION and checks it the same way.
+REGION_PATTERN = re.compile(r"^[a-z0-9]{3,32}$")
 # A voice name, matched whole: a neural voice ("en-IN-NeerjaNeural") or a named model of one
 # ("en-IN-Priya:MAI-Voice-2.1", "en-IN-Neerja:DragonHDLatestNeural"). No quote, "<", ">", "&",
-# "=", "/" or space can be in one, so it can never break out of the SSML attribute.
-_VOICE = re.compile(r"[a-z]{2,3}-[A-Z]{2}-[A-Z][A-Za-z]*(?:Neural|:[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)")
+# "=", "/" or space can be in one, so it can never break out of the SSML attribute. Public: the
+# live voice's name (AZURE_VOICELIVE_VOICE) is checked by it too.
+VOICE_PATTERN = re.compile(r"[a-z]{2,3}-[A-Z]{2}-[A-Z][A-Za-z]*(?:Neural|:[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)")
 # The longest voice name read; Azure's are well under it.
 MAX_VOICE_CHARS = 64
 # Characters XML 1.0 does not allow at all, not even escaped (control characters, lone
@@ -123,9 +126,9 @@ def _read() -> tuple[Optional[Settings], Optional[str]]:
         return None, None
     voice = os.getenv("AZURE_SPEECH_VOICE", "").strip() or DEFAULT_VOICE
     fmt = os.getenv("AZURE_SPEECH_OUTPUT_FORMAT", "").strip() or DEFAULT_FORMAT
-    if not _REGION.match(region):
+    if not REGION_PATTERN.match(region):
         return None, "AZURE_SPEECH_REGION"
-    if len(voice) > MAX_VOICE_CHARS or not _VOICE.fullmatch(voice):
+    if len(voice) > MAX_VOICE_CHARS or not VOICE_PATTERN.fullmatch(voice):
         return None, "AZURE_SPEECH_VOICE"
     if fmt not in FORMATS:
         return None, "AZURE_SPEECH_OUTPUT_FORMAT"

@@ -15,6 +15,7 @@ timed-out). Numbers fed back to the model are pre-formatted (₹Cr/L/%) so it ne
 mis-converts units. The key is read from env — never hardcoded.
 """
 from __future__ import annotations
+import copy
 import functools
 import json
 import logging
@@ -23,7 +24,7 @@ import re
 import secrets
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from app.ai import warehouse
 from app.ai import scope as _scope, semantics, charts, routing, kpi_registry, windows, hcg_reports
@@ -212,15 +213,16 @@ def _usage(kind: str, model: str, u, dt: float, acc: _Usage | None = None):
                kind, model, prompt, cached, completion, dt)
 
 
-def _chat(client, _acc: _Usage | None = None, _kind: str = "round", **kwargs):
+def _chat(client, _acc: _Usage | None = None, _kind: str = "round", _attempts: int = _MAX_LLM_RETRIES, **kwargs):
     """client.chat.completions.create with retry+backoff on transient Azure errors.
 
     The only retry layer: the client itself is built with max_retries=0, so this makes at
-    most _MAX_LLM_RETRIES calls. Also opens streams (stream=True), where a failure to OPEN is
-    as safe to retry as any other call — no text has reached the user yet."""
+    most `_attempts` calls (_MAX_LLM_RETRIES; 1 for a call under a time limit of its own). Also
+    opens streams (stream=True), where a failure to OPEN is as safe to retry as any other call —
+    no text has reached the user yet."""
     delay = 2.0
     last = None
-    for attempt in range(_MAX_LLM_RETRIES):
+    for attempt in range(_attempts):
         try:
             t = time.monotonic()
             resp = client.chat.completions.create(**windows.fill_request(kwargs))
@@ -229,7 +231,7 @@ def _chat(client, _acc: _Usage | None = None, _kind: str = "round", **kwargs):
             return resp
         except Exception as e:  # noqa: BLE001 — we re-raise below if not retriable / out of attempts
             last = e
-            if not _is_retriable(e) or attempt == _MAX_LLM_RETRIES - 1:
+            if not _is_retriable(e) or attempt == _attempts - 1:
                 raise
             time.sleep(max(delay, min(_retry_after(e), 20.0)))
             delay = min(delay * 2.2, 20.0)
@@ -669,6 +671,69 @@ PRESENT_TOOL = {
             "follow_ups": {"type": "array", "items": {"type": "string"}, "description": "OPTIONAL 2-3 short, concrete drill-down questions a user would naturally ask next about THIS answer (e.g. 'Break this down by hospital', 'Show the monthly trend'). Rendered as clickable chips — clicking one sends it as the next question. Only include ones that are genuinely answerable from this data; omit entirely for a simple/closed answer that doesn't invite a drill-down."},
             "scope": {"type": "string", "description": "OPTIONAL but IMPORTANT for follow-ups: a SHORT machine-usable description of the exact filters THIS answer applied, so a terse next question ('which is cheapest', 'and their lead times', 'just the injection ones', 'the worst one') can inherit them. Include the real filter values you used — e.g. 'category = M065-INJECTIONS (injection drugs)', 'vendor = Vardhman Health Specialities', 'material 101313 KEYTRUDA'. For a RANKING/top-N answer, ALWAYS name the #1 entity so a follow-up like 'the worst/top/first one' resolves to it — e.g. 'vendors ranked by price inconsistency; #1 = D.Vijay Pharma Pvt Ltd', 'top-10 vendors by spend; #1 = Vardhman'. Omit only for a broad, unscoped, whole-company answer."}}}},
 }
+
+# A question asked out loud (voice turns only: answer(..., voice=True)). The model also writes
+# what the voice says, in present()'s `voice_summary`, from the answer it just wrote and the
+# real results behind it. Nothing here is trusted: the summary is passed on as written (or, when
+# it is empty or breaks a limit, as written once more alone: _VoiceSummaryRetry), and
+# app/ai/voice_reply.SpokenTurn says it only when every figure in it is a figure of the final,
+# audited answer (app/ai/voice_summary.from_analysis), else the answer's first statement. A
+# typed turn is sent exactly the tools and messages it always was: PRESENT_TOOL itself and no
+# extra system line. The limits are the spoken summary's (voice_summary checks against them):
+# about 25 words and at most 3 figures, aiming at about 10-12 s aloud. The live run of 2026-11-30
+# spoke about two words a second, and a figure is said in four to six words ("₹43.69 L" is
+# "forty-three point six nine lakh rupees"), so the fewer figures, the closer to that: a summary
+# at these limits with three figures takes about 15-20 s. A tighter cap alone would not shorten
+# what is said: a summary that fails is replaced by the answer's first statement, and in the
+# recorded live answers those ran about as long as the summaries accepted (18-42 spoken words
+# against 29-43, the summaries written to the earlier 50-word limit). In the round-5 live runs
+# (2026-12-01) 5 of 10 summaries broke these (four figures in 3, too long in 1, none written in
+# 1), so the rules say to choose the figures and count them, and to say fewer for a simple answer.
+VOICE_TARGET_WORDS = 25
+VOICE_MAX_WORDS = 35
+VOICE_MAX_FIGURES = 3
+VOICE_MAX_SENTENCES = 2
+VOICE_SUMMARY_RULES = (
+    f"At most {VOICE_MAX_SENTENCES} plain sentences, about {VOICE_TARGET_WORDS} words and never more than "
+    f"{VOICE_MAX_WORDS}, that sum up the WHOLE answer you wrote: the main conclusion first, then the most "
+    f"important supporting point from the rest of it. At most {VOICE_MAX_FIGURES} figures (a figure is an "
+    "amount, a percentage or a count; a month or year is not one): first choose the figures that matter most "
+    f"to the question, never more than {VOICE_MAX_FIGURES}, and leave every other figure out, however many "
+    "your answer gives; when the answer is simple, say one or two. Count the figures and the words before you "
+    "finish. Each figure written EXACTLY as your answer text writes it (the same digits, ₹ sign, "
+    "unit, scale and month: '₹4.56 L', '91.23%', 'March 2025') and with the same hospital, item, month and "
+    "measure your answer gives it. Never a figure your answer does not state, never a rounded or computed "
+    "one. Names exactly as your answer writes them. Say only what your answer states: no cause, advice or "
+    "judgement it does not make. No list, markdown, emoji, quotation mark, greeting, question or sign-off, "
+    "and never mention the screen, a chart or a table.")
+VOICE_SUMMARY_FIELD = "VOICE ONLY. Always fill it. What is said aloud for this answer. " + VOICE_SUMMARY_RULES
+PRESENT_TOOL_VOICE = copy.deepcopy(PRESENT_TOOL)
+PRESENT_TOOL_VOICE["function"]["parameters"]["properties"]["voice_summary"] = {
+    "type": "string", "description": VOICE_SUMMARY_FIELD}
+VOICE_SUMMARY_SYSTEM = (
+    "This question was asked OUT LOUD in a voice conversation. Work and answer exactly as usual: the written "
+    "answer, the charts and the follow-ups are shown on screen as always. In the same present() call, also "
+    "fill `voice_summary` with what the voice should say: a short spoken summary of your whole written answer, "
+    "following that field's rules. Its figures are checked against your answer word for word, and a summary "
+    "with any figure your answer does not state is not said.")
+# One corrected retry of the spoken summary alone (_VoiceSummaryRetry), when the one written with
+# the answer is empty or breaks a limit (voice_summary.retry_reason): the analysis model is given
+# the final answer, that summary and what was wrong, and writes the summary again; nothing of the
+# analysis runs again. A typed turn never makes it. It starts as the answer event goes out, and the
+# answer, its charts and its table never wait for it: it is waited for just before visuals_done,
+# until VOICE_SUMMARY_RETRY_S after it started at most (one attempt, no backoff), so a voice answer
+# is said at most that much later; past it, the first summary's rescue or the answer's first
+# statement is said as before. The wait looks at the turn's stop flag every
+# VOICE_SUMMARY_STOP_CHECK_S, so a turn stopped by a new question or Stop is let go within that.
+VOICE_SUMMARY_RETRY_S = 4.0
+VOICE_SUMMARY_STOP_CHECK_S = 0.1
+VOICE_SUMMARY_RETRY_MAX_TOKENS = 200
+VOICE_SUMMARY_RETRY_SYSTEM = (
+    "You answered a question asked OUT LOUD in a voice conversation; your written answer is in `answer`. The "
+    "spoken summary written with it cannot be said, for the reason in `problem` (`summary` is that summary, "
+    "empty if none was written). Write the spoken summary again, corrected, following every rule below. Reply "
+    "with a JSON object only: {\"voice_summary\": \"...\"}.\nThe rules: " + VOICE_SUMMARY_RULES)
+
 LOOKUP_TOOL = {
     "type": "function", "function": {
         "name": "lookup_item",
@@ -1210,6 +1275,97 @@ def _start_follow_ups(client, query: str, answer: str, results: list[dict], acc:
         return None, ""
 
 
+def _turn_stopped() -> bool:
+    """True once the caller has stopped this turn (deep_engine.TURN_STOP, the flag
+    chat_service.TurnRunner sets on a new question or Stop; None outside a TurnRunner)."""
+    stop = _deep_engine.TURN_STOP.get()
+    return stop is not None and stop.is_set()
+
+
+class _VoiceSummaryRetry:
+    """The corrected retry of a voice turn's spoken summary. `start` writes the summary alone
+    once more (_rewrite_voice_summary) on _POOL when `draft`, the one written with `answer` (the
+    final answer, without the ⚠️ banner), is empty or breaks a limit (voice_summary.retry_reason),
+    and returns None when it is within them or the turn is already stopped. The answer event
+    goes out with `draft` meanwhile. `corrected()` is called just before visuals_done: it waits
+    until VOICE_SUMMARY_RETRY_S after the start at most, looking at the stop flag every
+    VOICE_SUMMARY_STOP_CHECK_S, and gives the corrected summary when what would be said for it is
+    better (voice_summary.better), for visuals_done to carry. Past the wait, once the turn is
+    stopped, on any failure, or when it is no better, it gives None and `draft` stays:
+    voice_reply.SpokenTurn then says its first sentence or the answer's first statement, as
+    before. One log line per retry, never a text."""
+
+    def __init__(self, future, reason: str, answer: str, draft: str | None, started: float):
+        self._future = future
+        self._reason = reason
+        self._answer = answer
+        self._draft = draft
+        self._started = started
+
+    @classmethod
+    def start(cls, client, answer: str, draft: str | None, acc: _Usage | None) -> "_VoiceSummaryRetry | None":
+        from app.ai import voice_summary   # it imports this module, so not at the top
+        reason = voice_summary.retry_reason(draft, answer)
+        if reason is None:
+            return None
+        started = time.monotonic()
+        if _turn_stopped():
+            _log_voice_summary_retry(reason, "cancelled", started)
+            return None
+        try:
+            future = _POOL.submit(_rewrite_voice_summary, client, answer, draft,
+                                  voice_summary.RETRY_PROBLEMS[reason], acc)
+        except Exception:
+            _log_voice_summary_retry(reason, "failed", started)
+            return None
+        return cls(future, reason, answer, draft, started)
+
+    def corrected(self) -> str | None:
+        from app.ai import voice_summary
+        deadline = self._started + VOICE_SUMMARY_RETRY_S
+        retried, outcome = None, None
+        while outcome is None:
+            left = deadline - time.monotonic()
+            if _turn_stopped():
+                outcome = "cancelled"
+            elif self._future.done():
+                try:
+                    retried = self._future.result()
+                except Exception:
+                    outcome = "failed"
+                else:
+                    better = retried is not None and voice_summary.better(retried, self._draft, self._answer)
+                    outcome = "used" if better else "kept"
+            elif left <= 0:
+                outcome = "timed_out"
+            else:
+                wait((self._future,), timeout=min(VOICE_SUMMARY_STOP_CHECK_S, left))
+        if outcome in ("cancelled", "timed_out"):
+            self._future.cancel()   # still queued: never made; running: its result is dropped
+        _log_voice_summary_retry(self._reason, outcome, self._started)
+        return retried if outcome == "used" else None
+
+
+def _log_voice_summary_retry(reason: str, outcome: str, started: float) -> None:
+    _log.info("ai.voice_summary_retry reason=%s outcome=%s secs=%.1f", reason, outcome, time.monotonic() - started)
+
+
+def _rewrite_voice_summary(client, answer: str, draft: str | None, problem: str,
+                           acc: _Usage | None) -> str | None:
+    """One call, one attempt within VOICE_SUMMARY_RETRY_S: the analysis model writes the spoken
+    summary of `answer` again (VOICE_SUMMARY_RETRY_SYSTEM), told the summary it wrote and its
+    `problem`. The new summary as written, or None when the reply has none."""
+    resp = _chat(client, _acc=acc, _kind="voice_summary", _attempts=1,
+                 model=AZURE_DEPLOYMENT, temperature=0, max_tokens=VOICE_SUMMARY_RETRY_MAX_TOKENS,
+                 timeout=VOICE_SUMMARY_RETRY_S, response_format={"type": "json_object"},
+                 messages=[{"role": "system", "content": VOICE_SUMMARY_RETRY_SYSTEM},
+                           {"role": "user", "content": json.dumps(
+                               {"answer": answer, "summary": draft or "", "problem": problem}, ensure_ascii=False)}])
+    out = json.loads(resp.choices[0].message.content or "{}")
+    written = out.get("voice_summary") if isinstance(out, dict) else None
+    return written if isinstance(written, str) else None
+
+
 _SCOPE_MARK = re.compile(r"\[active scope:\s*(.+?)\s*\]", re.I | re.S)
 # Deterministic output filter, not a prompt instruction: the live persona audit found
 # "Plant" leaking into the model's own unprompted phrasing (opening prose, chart titles,
@@ -1304,7 +1460,7 @@ def _latest_scope(history: list | None) -> str:
     return ""
 
 
-def answer(query: str, history: list | None = None, context: dict | None = None):
+def answer(query: str, history: list | None = None, context: dict | None = None, voice: bool = False):
     """Generator of SSE event dicts: step / sql / answer / chart / table / visuals_done /
     followups / done / error.
 
@@ -1312,19 +1468,27 @@ def answer(query: str, history: list | None = None, context: dict | None = None)
     app/ai/page_context in chat.py / router.py, and again by context_line), or None. The body is _answer; this wrapper only times the turn and logs what it cost,
     whichever of its many exits it leaves by.
 
+    `voice` is True only for a question asked out loud (chat_service passes it on voice turns
+    only): the model is asked for a spoken summary too (VOICE_SUMMARY_SYSTEM, PRESENT_TOOL_VOICE),
+    and the accepted answer's event carries it as `voice_summary`, as written (None when there
+    is none), for app/ai/voice_reply to check. When it was empty or broke a limit it is written
+    once more, alone (_VoiceSummaryRetry), while the charts and table go out, and visuals_done
+    carries the corrected one as `voice_summary` when it is better. A typed turn's messages,
+    tools, calls and events are exactly what they were without it.
+
     An "error" event's text is shown and saved as it is, so it is always fixed wording, never
     an exception's text. A failure with nothing useful to tell the user raises instead, and
     the caller's chat_service.TurnReply logs it with a ref and sends the generic error."""
     acc = _Usage()
     try:
-        yield from _answer(query, history, context, acc)
+        yield from _answer(query, history, context, acc, voice)
     finally:
         _log.info("ai.turn rounds=%d llm_calls=%d audits=%d prompt_tokens=%d cached_tokens=%d "
                   "completion_tokens=%d secs=%.1f", acc.rounds, acc.calls, acc.audits, acc.prompt,
                   acc.cached, acc.completion, acc.elapsed())
 
 
-def _answer(query: str, history: list | None, context: dict | None, acc: _Usage):
+def _answer(query: str, history: list | None, context: dict | None, acc: _Usage, voice: bool = False):
     if not has_key():
         yield {"type": "error", "text": "The AI Analyst isn't configured — set AZURE_OPENAI_API_KEY on the server."}
         return
@@ -1393,6 +1557,8 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     _page = page_context.context_line(context)
     if _page:
         messages.append({"role": "system", "content": _page})
+    if voice:
+        messages.append({"role": "system", "content": VOICE_SUMMARY_SYSTEM})
 
     # Embedding-based routing hint (fail-open: '' on any error → static examples carry it).
     # When a prior scope is active (a refinement), suppress hard intent-locks so they can't
@@ -1403,6 +1569,10 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     results: list[dict] = []
     present_args = None
     present_from_content = False
+    present_tool = PRESENT_TOOL_VOICE if voice else PRESENT_TOOL
+    # The accepted present()'s spoken summary on a voice turn, as written; None until then and
+    # whenever the answer said is not the one it was written with.
+    voice_draft = None
     verified = None
     present_attempts = 0
 
@@ -1464,7 +1634,7 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
         try:
             for kind, payload in _chat_stream(
                 client, _acc=acc, model=AZURE_DEPLOYMENT, messages=messages, temperature=0,
-                tools=[GET_KPI_TOOL, RUN_SQL_TOOL, LOOKUP_TOOL, PRESENT_TOOL, CLARIFY_TOOL],
+                tools=[GET_KPI_TOOL, RUN_SQL_TOOL, LOOKUP_TOOL, present_tool, CLARIFY_TOOL],
                 tool_choice="auto",
             ):
                 if kind == "delta":
@@ -1486,7 +1656,7 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
                     raise stream_err
                 resp = _chat(client, _acc=acc,
                     model=AZURE_DEPLOYMENT, messages=messages, temperature=0,
-                    tools=[GET_KPI_TOOL, RUN_SQL_TOOL, LOOKUP_TOOL, PRESENT_TOOL, CLARIFY_TOOL],
+                    tools=[GET_KPI_TOOL, RUN_SQL_TOOL, LOOKUP_TOOL, present_tool, CLARIFY_TOOL],
                     tool_choice="auto")
                 msg = resp.choices[0].message
             except Exception as call_err:
@@ -1781,6 +1951,7 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
                 present_args = dict(pending_present)
                 if cand_ans:
                     present_args["answer"] = cand_ans
+                voice_draft = pending_present.get("voice_summary") if voice else None
                 if verified != "canonical":
                     verified = ("corrected" if present_attempts > 0 else "ok") if (results and cand_ans) else None
                 if not ok:
@@ -1835,6 +2006,8 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     # call only in the case that would otherwise have shipped empty, and it streams like
     # any other answer.
     if not ans and results:
+        # The answer is written now, so a summary written with present() is of no answer.
+        voice_draft = None
         yield {"type": "step", "text": "Writing the answer"}
         recovered = ""
         try:
@@ -1929,7 +2102,14 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
              or canonical_scope_hint or _derive_scope(results)
              or (results[-1].get("purpose", "") if results else "")
              or _latest_scope(history))
-    yield {"type": "answer", "text": ans, "verified": verified, "options": follow_ups, "scope": scope}
+    answer_ev = {"type": "answer", "text": ans, "verified": verified, "options": follow_ups, "scope": scope}
+    summary_retry = None
+    if voice:
+        voice_draft = voice_draft if isinstance(voice_draft, str) else None
+        answer_ev["voice_summary"] = voice_draft
+        # Started here and waited for at visuals_done, so the answer, charts and table never wait.
+        summary_retry = _VoiceSummaryRetry.start(client, ans_core, voice_draft, acc) if ans_core else None
+    yield answer_ev
 
     # CHARTS — use the model's spec(s), else auto-build one if the data is chartable
     if not chart_specs and results:
@@ -1973,8 +2153,14 @@ def _answer(query: str, history: list | None, context: dict | None, acc: _Usage)
     # charts and table are out, and the follow-up chips below can take up to FOLLOWUP_WAIT_S, so
     # this marker lets it speak now instead of after that wait (app/ai/voice_reply.py SpeechCue).
     # It carries nothing to show or save: chat_service.TurnReply sends it on unchanged and the
-    # browser passes over it.
-    yield {"type": "visuals_done"}
+    # browser passes over it. In a voice turn whose summary was written again, it carries the
+    # corrected one as `voice_summary` when it is better (voice_reply.for_browser strips it).
+    visuals_done = {"type": "visuals_done"}
+    if summary_retry is not None:
+        corrected = summary_retry.corrected()
+        if corrected is not None:
+            visuals_done["voice_summary"] = corrected
+    yield visuals_done
 
     # Better, grounded follow-ups (dedicated cheap-model call), delivered after the answer,
     # chart and table have already reached the user, as a patch onto the same message; if

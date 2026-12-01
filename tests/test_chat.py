@@ -7,7 +7,10 @@
 # exercised for real in the live smoke test (outside pytest) instead.
 from __future__ import annotations
 
+import copy
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -635,3 +638,80 @@ def test_list_sessions_is_three_queries_and_unchanged(client, admin_headers, db_
     assert by_title["B"]["created_by"]["email"] == member
     assert by_title["A"]["created_by"]["email"] == ADMIN_EMAIL
     assert set(listing[0]) == {"id", "title", "created_at", "updated_at", "created_by", "message_count"}
+
+
+# ---------- typed chat is unchanged by the voice work ----------
+# The typed stream and saved reply recorded on the tree BEFORE the live voice changes
+# (tests/golden/typed_chat_stream.json), with the database's ids and times normalised. A typed
+# turn must stay byte for byte what it was: no extra model call, no extra keyword, no extra key.
+GOLDEN = Path(__file__).parent / "golden" / "typed_chat_stream.json"
+GOLDEN_EVENTS = [
+    {"type": "step", "text": "Understanding your question"},
+    {"type": "sql", "purpose": "spend by hospital", "sql": "SELECT 1", "rows": 2, "error": None},
+    {"type": "answer_delta", "text": "Spend was "},
+    {"type": "answer_delta", "text": "₹4.56 L."},
+    {"type": "answer", "text": "Spend was ₹4.56 L in March 2025, led by HCG KR at ₹1.23 L.",
+     "verified": "ok", "options": ["Break this down by month"], "scope": "plant = HC05"},
+    {"type": "chart", "plotly": {"data": [{"type": "bar", "x": ["KR"], "y": [123000]}], "layout": {}}},
+    {"type": "table", "table": {"columns": ["hospital", "spend"], "rows": [{"hospital": "KR", "spend": "₹1.23 L"}]},
+     "note": "1 row"},
+    {"type": "visuals_done"},
+    {"type": "followups", "options": ["Show the trend", "Compare with February"]},
+    {"type": "done"},
+]
+
+
+def _normalised_line(line: str) -> str:
+    line = re.sub(r'"id": \d+', '"id": 0', line)
+    return re.sub(r'"created_at": "[^"]*"', '"created_at": "T"', line)
+
+
+@pytest.fixture()
+def golden_engine(monkeypatch):
+    calls = []
+
+    def _answer(query, history=None, **kw):
+        calls.append(kw)
+        for ev in GOLDEN_EVENTS:
+            yield copy.deepcopy(ev)
+
+    monkeypatch.setattr("app.ai.orchestrator.answer", _answer)
+    return calls
+
+
+def test_the_typed_stream_and_saved_reply_are_byte_identical_to_before(client, golden_engine):
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    with client.stream("POST", f"/chat/sessions/{sid}/messages/stream",
+                       json={"query": "What was spend in March 2025?"}) as r:
+        lines = [_normalised_line(line) for line in r.iter_lines() if line.startswith("data: ")]
+    assert lines == golden["sse"]
+    saved = client.get(f"/chat/sessions/{sid}").json()["messages"]
+    for m in saved:
+        m["id"], m["created_at"] = 0, "T"
+    assert saved == golden["saved"] and "voice_summary" not in json.dumps(saved)
+    # the engine got no voice keyword: a typed turn is asked exactly what it always was
+    assert golden_engine == [{}]
+
+
+def test_a_voice_turn_asks_for_a_summary_never_shows_or_saves_it_and_says_it_checked(client, monkeypatch):
+    calls = []
+    answer = {"type": "answer", "text": "Spend at HCG KR was ₹4.56 L in March 2025.", "verified": "ok",
+              "options": [], "scope": "s", "voice_summary": "Spend at HCG KR was ₹4.56 L in March 2025."}
+
+    def _answer(query, history=None, **kw):
+        calls.append(kw)
+        yield copy.deepcopy(answer)
+        yield {"type": "done"}
+
+    monkeypatch.setattr("app.ai.orchestrator.answer", _answer)
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    with client.stream("POST", f"/chat/sessions/{sid}/messages/stream",
+                       json={"query": "What was spend at KR in March?", "source": "voice"}) as r:
+        events = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+    assert calls == [{"voice": True}]
+    assert "voice_summary" not in json.dumps(events)
+    (speech,) = [e for e in events if e["type"] == "speech"]
+    assert speech["text"] == "Spend at H C G K R was four point five six lakh rupees in March twenty twenty-five."
+    saved = client.get(f"/chat/sessions/{sid}").json()["messages"][1]["content"]
+    assert "voice_summary" not in json.dumps(saved)

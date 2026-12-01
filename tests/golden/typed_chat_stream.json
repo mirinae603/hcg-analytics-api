@@ -1,0 +1,91 @@
+{
+ "sse": [
+  "data: {\"type\": \"user_message\", \"message\": {\"id\": 0, \"role\": \"user\", \"content\": \"What was spend in March 2025?\", \"created_at\": \"T\"}}",
+  "data: {\"type\": \"step\", \"text\": \"Understanding your question\"}",
+  "data: {\"type\": \"sql\", \"purpose\": \"spend by hospital\", \"sql\": \"SELECT 1\", \"rows\": 2, \"error\": null}",
+  "data: {\"type\": \"answer_delta\", \"text\": \"Spend was \"}",
+  "data: {\"type\": \"answer_delta\", \"text\": \"\\u20b94.56 L.\"}",
+  "data: {\"type\": \"answer\", \"text\": \"Spend was \\u20b94.56 L in March 2025, led by HCG KR at \\u20b91.23 L.\", \"verified\": \"ok\", \"options\": [\"Break this down by month\"], \"scope\": \"plant = HC05\"}",
+  "data: {\"type\": \"chart\", \"plotly\": {\"data\": [{\"type\": \"bar\", \"x\": [\"KR\"], \"y\": [123000]}], \"layout\": {}}}",
+  "data: {\"type\": \"table\", \"table\": {\"columns\": [\"hospital\", \"spend\"], \"rows\": [{\"hospital\": \"KR\", \"spend\": \"\\u20b91.23 L\"}]}, \"note\": \"1 row\"}",
+  "data: {\"type\": \"visuals_done\"}",
+  "data: {\"type\": \"followups\", \"options\": [\"Show the trend\", \"Compare with February\"]}",
+  "data: {\"type\": \"done\"}",
+  "data: {\"type\": \"persisted\", \"assistant_message\": {\"id\": 0, \"role\": \"assistant\", \"content\": {\"text\": \"Spend was \\u20b94.56 L in March 2025, led by HCG KR at \\u20b91.23 L.\", \"verified\": \"ok\", \"options\": [\"Show the trend\", \"Compare with February\"], \"chart\": {\"data\": [{\"type\": \"bar\", \"x\": [\"KR\"], \"y\": [123000]}], \"layout\": {}}, \"charts\": [{\"data\": [{\"type\": \"bar\", \"x\": [\"KR\"], \"y\": [123000]}], \"layout\": {}}], \"table\": {\"columns\": [\"hospital\", \"spend\"], \"rows\": [{\"hospital\": \"KR\", \"spend\": \"\\u20b91.23 L\"}], \"note\": \"1 row\"}, \"queries\": [{\"purpose\": \"spend by hospital\", \"sql\": \"SELECT 1\", \"rows\": 2, \"error\": null}], \"kind\": \"answer\", \"scope\": \"plant = HC05\"}, \"created_at\": \"T\"}}",
+  "data: {\"type\": \"end\"}"
+ ],
+ "saved": [
+  {
+   "id": 0,
+   "role": "user",
+   "content": "What was spend in March 2025?",
+   "created_at": "T"
+  },
+  {
+   "id": 0,
+   "role": "assistant",
+   "content": {
+    "text": "Spend was ₹4.56 L in March 2025, led by HCG KR at ₹1.23 L.",
+    "verified": "ok",
+    "options": [
+     "Show the trend",
+     "Compare with February"
+    ],
+    "chart": {
+     "data": [
+      {
+       "type": "bar",
+       "x": [
+        "KR"
+       ],
+       "y": [
+        123000
+       ]
+      }
+     ],
+     "layout": {}
+    },
+    "charts": [
+     {
+      "data": [
+       {
+        "type": "bar",
+        "x": [
+         "KR"
+        ],
+        "y": [
+         123000
+        ]
+       }
+      ],
+      "layout": {}
+     }
+    ],
+    "table": {
+     "columns": [
+      "hospital",
+      "spend"
+     ],
+     "rows": [
+      {
+       "hospital": "KR",
+       "spend": "₹1.23 L"
+      }
+     ],
+     "note": "1 row"
+    },
+    "queries": [
+     {
+      "purpose": "spend by hospital",
+      "sql": "SELECT 1",
+      "rows": 2,
+      "error": null
+     }
+    ],
+    "kind": "answer",
+    "scope": "plant = HC05"
+   },
+   "created_at": "T"
+  }
+ ]
+}

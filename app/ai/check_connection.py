@@ -13,9 +13,15 @@ characters with no spaces).
 When spoken replies are set up (AZURE_SPEECH_KEY, app/ai/tts.py) it also checks Azure AI
 Speech: that the region offers the voice (a free call), then one tiny synthesis ("OK.").
 Like the voice check it runs only once the chat key is there.
+
+When the live conversation is set up (app/ai/voice_live_config.py) it opens one Voice Live
+session, sends it the conversation's settings (voice_live_session.session_config) and waits for
+Azure to accept them, which proves the model and the voice; nothing is said, so only the seconds
+the session is open are billed.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import sys
@@ -76,7 +82,8 @@ def main() -> int:
         print(f"embeddings  {embed_d}: FAILED (optional, the chat still works) — {_reason(e)}")
     voice_ok = _check_voice()
     speech_ok = _check_speech()
-    return 0 if (voice_ok and speech_ok and ok) else 1
+    live_ok = _check_voice_live()
+    return 0 if (voice_ok and speech_ok and live_ok and ok) else 1
 
 
 def _silence_wav(seconds: float = 1.0, rate: int = 16000) -> bytes:
@@ -164,6 +171,57 @@ def _check_speech() -> bool:
     note = "" if listed else "not in the region's voice list; synthesis works; "
     print(f"speech      {cfg.voice}: OK ({note}{len(audio)} bytes, {cfg.fmt})")
     return True
+
+
+def _check_voice_live() -> bool:
+    """The live conversation, opened the way a conversation opens it (app/ai/voice_live_bridge.py).
+    Not set up is not a failure: the chat's Talk then holds the HTTPS conversation."""
+    from app.ai import voice_live_config
+    cfg = voice_live_config.settings()
+    if cfg is None:
+        bad = voice_live_config.problem()
+        if bad:
+            print(f"live voice  FAILED — {bad} is not valid, so live conversations are off")
+            return False
+        print("live voice  not set up (VOICE_LIVE off, or no Speech key / region): Talk uses the HTTPS conversation")
+        return True
+    print(f"live voice  {cfg.host}, model {cfg.model}, voice {cfg.voice}, api version {cfg.api_version}")
+    try:
+        asyncio.run(_open_voice_live(cfg))
+    except _LiveRefused as e:
+        print(f"live voice  FAILED — Voice Live refused the session: {e.code}")
+        return False
+    except Exception as e:  # noqa: BLE001 — every failure is reported, none is fatal
+        print(f"live voice  FAILED — {type(e).__name__} {getattr(getattr(e, 'response', None), 'status_code', '')}"
+              .rstrip())
+        return False
+    print(f"live voice  {cfg.model} with {cfg.voice}: OK")
+    return True
+
+
+class _LiveRefused(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+async def _open_voice_live(cfg) -> None:
+    from app.ai import voice_live_session as session
+    upstream = await session.connect(cfg)
+    try:
+        async def accepted(event_type: str) -> None:
+            while True:
+                event = await upstream.recv()
+                if event.get("type") == "error":
+                    error = event.get("error") if isinstance(event.get("error"), dict) else {}
+                    raise _LiveRefused(str(error.get("code") or "unknown")[:64])
+                if event.get("type") == event_type:
+                    return
+        await asyncio.wait_for(accepted("session.created"), session.UPSTREAM_OPEN_TIMEOUT_S)
+        await upstream.send(session.session_config(cfg))
+        await asyncio.wait_for(accepted("session.updated"), session.UPSTREAM_OPEN_TIMEOUT_S)
+    finally:
+        await upstream.close()
 
 
 if __name__ == "__main__":

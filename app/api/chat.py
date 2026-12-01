@@ -50,9 +50,10 @@ class PostMessageRequest(BaseModel):
     # Optional, so a client that does not send it (every caller before the page context
     # existed) behaves exactly as before. Read only through _context_dict.
     context: Any = None
-    # "voice" = a question asked in a hands-free voice conversation: the stream adds one
-    # `speech` event with what to say aloud (app/ai/voice_reply.py). Defaulted, so every
-    # existing caller is unaffected; nothing about it is stored.
+    # "voice" = a question asked in the HTTPS voice conversation: the analysis also writes a
+    # spoken summary, and the stream adds one `speech` event with what to say aloud
+    # (app/ai/voice_reply.py). Defaulted, so every existing caller is unaffected; nothing about
+    # it is stored.
     source: str = Field("chat", pattern="^(chat|voice)$")
 
     @model_validator(mode="after")
@@ -158,17 +159,19 @@ async def post_chat_message_stream(
         raise HTTPException(status_code=400, detail="Message text is required")
 
     context = _context_dict(req)
-    # A voice turn also gets its spoken reply: SpeechCue reads the events after TurnReply and
-    # sends one `speech` event once the answer's words are final. The question lets it have a
-    # long answer summarised for the ear (app/ai/voice_summary.py). It never raises, so
-    # it can never stop the stream before the reply is saved.
-    cue = voice_reply.SpeechCue(user.id, question=req.query) if req.source == "voice" else None
-    route = {"route": _VOICE_ROUTE} if cue else {}
+    # A voice turn also gets its spoken reply: the analysis writes a spoken summary with its
+    # answer (voice=True), and SpeechCue reads the events after TurnReply and sends one `speech`
+    # event once the answer's words are final, the summary only when it passes its checks
+    # against the answer (app/ai/voice_summary.py). The summary itself never reaches the browser
+    # (voice_reply.for_browser). It never raises, so it can never stop the stream before the
+    # reply is saved. A typed request runs exactly as it always did.
+    cue = voice_reply.SpeechCue(user.id) if req.source == "voice" else None
+    extra = {"route": _VOICE_ROUTE, "voice": True} if cue else {}
 
     def gen():
         for ev in chat_service.stream_message_events(db, session_id, req.query, mode=req.mode,
-                                                     context=context, **route):
-            yield f"data: {json.dumps(ev)}\n\n"
+                                                     context=context, **extra):
+            yield f"data: {json.dumps(voice_reply.for_browser(ev) if cue else ev)}\n\n"
             said = cue.add(ev) if cue else None
             if said:
                 yield f"data: {json.dumps(said)}\n\n"

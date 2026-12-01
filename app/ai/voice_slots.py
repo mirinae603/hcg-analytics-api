@@ -1,27 +1,25 @@
-"""Number slots: the figures of a spoken summary, taken from the written answer by code.
+"""Number slots: the figures of a spoken summary, proven to be the written answer's by code.
 
-The model that writes a voice turn's spoken summary (app/ai/voice_summary.py) never writes a
-number (user's decision of 2026-11-29). slot_answer() finds every figure of the written answer
-(money, percents, percentage points, counts, days, quantities, dates, months, years, periods,
-rankings) and gives each a slot id: F1, F2 ... for a figure, P1 ... for a date or a period, N1 ...
-for the size of a ranking or a rank. The model is shown the answer with each figure replaced by
-its slot (Slotted.view), what kind each slot is, never its value, and which F slot is the same
-figure as an earlier one (legend; voice_attribution.twins decides which), and the question with
-its numbers mapped to those slots (slot_question). It writes the summary with slot ids: "{F1}", "{P2}".
+A voice turn's spoken summary is written by the analysis model with the answer itself
+(orchestrator.VOICE_SUMMARY_SYSTEM), in figures. slot_answer() finds every figure of the
+written answer (money, percents, percentage points, counts, days, quantities, dates, months,
+years, periods, rankings) and gives each a slot id: F1, F2 ... for a figure, P1 ... for a date or
+a period, N1 ... for the size of a ranking or a rank (Slotted.view is the answer with each
+figure as its slot). slot_text() turns the summary into slot form: each of its figures becomes
+the answer's slot of the same kind and value, and a figure the answer has no slot for is
+counted (app/ai/voice_summary.py then says no summary). So every figure that can be said is one
+the answer writes, said from the answer's own text.
 
 parse() reads the reply: every slot it uses must be one shown, written as shown, with no unit,
 scale, sign or month word of its own beside it, used as its own kind of number, and no number of
-the model's own anywhere, in digits or in words ("five", "twenty", "half"). render() fills each
+the model's own anywhere, in digits or in words ("five", "twenty", "half": a multiple word only
+as the answer writes it). render() fills each
 slot with the answer's exact figure text, then says it on its own (speech.say_slot, computed once
-per slot), so a wrong, rounded, computed or invented figure can never be spoken. What the slots
-are said WITH (the hospital, the item, the month, the measure) is checked by
-app/ai/voice_attribution.py.
+per slot), so a wrong, rounded, computed or invented figure can never be spoken.
 
 Names that hold digits are never slots: a hospital code (HC05), a material code (10002345), a
 hyphenated name part (COVID-19, 5-FU), a product's strength and pack (ZAVIEDGE 2GM/0.5MG INJ
 VIAL, KEYTRUDA 100 MG INJ, ALBUMIN 20% 100ML INJ) and a table's serial column stay as text.
-
-Also here: the word helpers the claim checks share (_W, _terms, _stem, _forms).
 """
 from __future__ import annotations
 
@@ -37,22 +35,21 @@ from app.ai import speech
 
 log = logging.getLogger(__name__)
 
-# How many answers' slots (slot_answer) are kept: those of the summary jobs that may run at once
-# (voice_summary.SUMMARY_WORKERS), twice over, so a review never reads its answer again.
+# How many answers' slots (slot_answer) are kept: a summary's checks read its answer several
+# times (the figures written, the slots used, the render), and a few voice turns may be checked
+# at once.
 READINGS_CACHED = 8
-# What the model is shown: the answer cut at its last whole line within MAX_ANSWER_CHARS (the
-# slots on the lines cut off are hidden: using one is a fault), the question within
-# MAX_QUESTION_CHARS. The checks always read the whole answer.
+# The answer's slots that a summary may say: those on its whole lines within MAX_ANSWER_CHARS
+# (the slots on the lines past it are hidden: a summary figure only they hold is not in the
+# answer). A spoken summary sums up the top of a long answer, never its tail. The checks always
+# read the whole answer.
 MAX_ANSWER_CHARS = 4000
-MAX_QUESTION_CHARS = 500
 # How many words after a number may stand before the noun it counts ("12 out-of-formulary
 # brands", "5 of the hospitals", "the last three months").
 COUNT_NOUN_REACH = 3
 # The most slot uses one reply may hold: each is said through its own private-use character
 # (render), and a reply of 2 sentences and 50 words never needs more.
 MAX_SLOT_USES = 32
-# A number of the question that the answer does not give, as the model is shown it.
-NOT_IN_ANSWER = "{?}"
 
 # The three kinds of slot.
 FIGURE, PERIOD, RANK = "F", "P", "N"
@@ -60,55 +57,8 @@ FIGURE, PERIOD, RANK = "F", "P", "N"
 # The kinds of line of a normalised answer.
 PROSE, BULLET, HEADING, TABLE, RULE = "prose", "bullet", "heading", "table", "rule"
 
-
-# ---------------------------------------------------------------------------------------------
-# Word helpers, shared with the checks
-# ---------------------------------------------------------------------------------------------
-
+# Where a word starts: no letter before it.
 _W = r"(?<![A-Za-z])"
-
-
-def _terms(*patterns: str) -> tuple[re.Pattern, ...]:
-    return tuple(re.compile(_W + p, re.I) for p in patterns)
-
-
-def _stem(word: str) -> str:
-    """A plural 's' dropped, on both sides of a comparison."""
-    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
-
-
-# Other forms of one word: a claim word is matched in any of its forms ("suggests" for
-# "suggested", "rose" for "rising"). A form is the word with an inflection taken off
-# (_INFLECTIONS, the base at least _MIN_BASE letters, a final "e" or a doubled consonant
-# restored), or one of _IRREGULAR_FORMS. Never a comparative or superlative ("higher",
-# "lowest"): a rank is another claim.
-_INFLECTIONS = ("ing", "ed", "es", "s", "d")
-_MIN_BASE = 3
-_IRREGULAR_FORMS: dict[str, str] = {
-    "rose": "rise", "risen": "rise", "fell": "fall", "fallen": "fall", "grew": "grow", "grown": "grow",
-    "spent": "spend", "lost": "lose", "led": "lead", "stood": "stand", "paid": "pay", "bought": "buy",
-    "sold": "sell", "made": "make", "held": "hold", "went": "go", "gone": "go",
-    "upward": "up", "upwards": "up", "downward": "down", "downwards": "down",
-}
-
-
-def _forms(word: str) -> frozenset[str]:
-    """The word in lower case and the bases it may be a form of: "increased" gives "increas"
-    and "increase", "dropped" "drop", "categories" "category", "rose" "rise". Two words are
-    forms of one word when their _forms meet."""
-    word = word.lower()
-    word = _IRREGULAR_FORMS.get(word, word)
-    out = {word}
-    for ending in ("ies", "ied"):
-        if word.endswith(ending) and len(word) - len(ending) >= _MIN_BASE - 1:
-            out.add(word[:-len(ending)] + "y")
-    for ending in _INFLECTIONS:
-        base = word[:-len(ending)]
-        if word.endswith(ending) and len(base) >= _MIN_BASE:
-            out |= {base, base + "e"}
-            if len(base) > _MIN_BASE and base[-1] == base[-2] and base[-1] not in "aeiouls":
-                out.add(base[:-1])            # "dropped", "dropping": "drop"
-    return frozenset(out)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -144,25 +94,23 @@ class Slot(NamedTuple):
 
 class Line(NamedTuple):
     """One line of the normalised answer: its kind (PROSE, BULLET, HEADING, TABLE, RULE), its
-    plain text, the same text with each slot as its token, where each token is in it (slot id,
-    start, end), whether only blank lines stand between it and the line before (`follows`), and
-    whether it is cut from the view."""
+    plain text, the same text with each slot as its token, whether only blank lines stand between
+    it and the line before (`follows`), and whether it is cut from the view."""
     kind: str
     plain: str
     text: str
-    tokens: tuple[tuple[str, int, int], ...]
     follows: bool
     hidden: bool
 
 
 @dataclass(frozen=True, eq=False)
 class Slotted:
-    """An answer with its slots. `view` is what the model is shown (the visible lines, slots as
-    tokens; legend() says what each slot is). `masked` the texts of names that hold
+    """An answer with its slots. `view` is the answer's visible lines with each figure as its
+    slot token. `masked` the texts of names that hold
     digits (codes, long numbers, hyphenated names), `products` the answer's product names as
     (brand words, strengths), both for reading a reply's names; `dropped` how many number
     characters were taken out (a vulgar fraction, a superscript). Compared and hashed by identity:
-    slot_answer gives one per answer, and the readings of it are cached on it."""
+    slot_answer gives one per answer."""
     lines: tuple[Line, ...]
     slots: tuple[Slot, ...]
     view: str
@@ -216,7 +164,7 @@ class _Raw(NamedTuple):
 
 
 def _normalise(answer: str) -> tuple[list[_Raw], int]:
-    """The answer's lines as the slots and the reading see them: fenced code and horizontal
+    """The answer's lines as the slots see them: fenced code and horizontal
     rules dropped, a heading's "#" and a list's marker ("1." becomes "- ") taken off, offers
     dropped, signs placed (speech.place_signs)."""
     lines: list[_Raw] = []
@@ -270,7 +218,6 @@ _COUNT_NOUNS = frozenset({"hospital", "brand", "item", "product", "drug", "molec
                           "unit", "line", "invoice", "patient", "bill", "day", "vial", "tablet", "capsule", "strip",
                           "ampoule", "bottle", "dose", "injection", "syringe", "pack"})
 _PERIOD_LENGTH_NOUNS = frozenset({"week", "month", "quarter", "year"})
-_PLURALS = {"category": "categories", "sku": "SKUs"}
 _RANK_LEAD = re.compile(r"(?<![A-Za-z])(?:top|bottom)[^\S\n]+$", re.I)
 _REACH_WORD = re.compile(r"[^\S\n]*-?([A-Za-z][A-Za-z'’-]*)")
 # A unit word after a bare number, made part of its slot: "98.42 percent", "16 days".
@@ -667,13 +614,6 @@ def _code(text: str, start: int, end: int, table: bool) -> bool:
     return not (noun and noun[0] == "count")
 
 
-def slot_spans(text: str) -> list[tuple[int, int]]:
-    """(start, end) of each figure that slot_answer would make a slot of, in one line of plain
-    text with its signs placed (speech.place_signs)."""
-    found, _names = _find(text)
-    return [(f.start, f.end) for f in found]
-
-
 def _table_cells(line: str) -> list[tuple[int, int]]:
     """(start, end) of each cell's text in a table row, spaces left out."""
     bars = [k for k, ch in enumerate(line) if ch == "|"]
@@ -749,54 +689,6 @@ def _statement_spans(raws: list[_Raw]) -> dict[int, list[tuple[int, int, int]]]:
 
 
 # ---- the answer, slotted ----
-_KIND_WORDS = {
-    "rupees": "rupees", "percent": "percent", "pp": "percentage points", "bps": "basis points", "days": "days",
-    "times": "times", "count": "count", "unreadable": "figure", "fraction": "fraction",
-    "window": "range of months", "month": "month", "year": "year", "fy": "financial year", "quarter": "quarter",
-    "half": "half year", "date": "date", "ordinal": "ordinal", "rank": "size of a ranking",
-}
-
-
-def _plural(noun: str) -> str:
-    return _PLURALS.get(noun, noun + "s")
-
-
-def kind_words(slot: Slot) -> str:
-    """What kind of number a slot is, in words, never its value: "rupees", "count of brands",
-    "number of months", "size of a ranking of brands", "range of percent"."""
-    family = slot.family
-    if family.startswith("range:"):
-        return "range of " + kind_words(slot._replace(family=family[len("range:"):]))
-    if family.startswith("qty:"):
-        return f"quantity in {family[len('qty:'):]}"
-    if family.startswith("length:"):
-        return f"number of {_plural(slot.noun or family.split(':')[1])}"
-    head = family.split(":")[0]
-    words = _KIND_WORDS.get(head, head)
-    return f"{words} of {_plural(slot.noun)}" if slot.noun and head in ("count", "fraction", "rank") else words
-
-
-def same_value(slot: Slot) -> tuple[str, str]:
-    """What two F slots share when a listener hears one value twice: the family (so 3 hospitals
-    and 3 brands are two values) and the words said."""
-    return slot.family, slot.said
-
-
-def legend(slotted: Slotted, twins: Optional[dict[str, str]] = None) -> str:
-    """Each visible slot's id and kind in words (kind_words), and "(same value as F1)" after each
-    F slot `twins` maps to the earlier one it repeats (voice_attribution.twins: the same value of
-    the same subject and month): the model never sees a value, so without it "compliance was
-    {F1}, with {F2} of the drug cost ..." says one figure twice when F2 repeats F1 (the voice
-    summary rejects that: voice_attribution.repeated)."""
-    parts = []
-    for s in slotted.slots:
-        if s.hidden:
-            continue
-        twin = (twins or {}).get(s.id)
-        parts.append(f"{s.id} {kind_words(s)}" + (f" (same value as {twin})" if twin else ""))
-    return "; ".join(parts)
-
-
 @lru_cache(maxsize=READINGS_CACHED)
 def slot_answer(answer: str) -> Slotted:
     """The answer with every figure a slot (see the module docstring). Cached: a review and the
@@ -842,16 +734,13 @@ def slot_answer(answer: str) -> Slotted:
     lines: list[Line] = []
     shown = 0
     for k, (raw, found) in enumerate(zip(raws, founds)):
-        text, tokens, at = [], [], 0
+        text, at = [], 0
         line_slots = []
         for f in found:
             counters[f.kind] += 1
             slot_id = f"{f.kind}{counters[f.kind]}"
-            token = "{" + slot_id + "}"
             text.append(raw.plain[at:f.start])
-            start = sum(len(t) for t in text)
-            text.append(token)
-            tokens.append((slot_id, start, start + len(token)))
+            text.append("{" + slot_id + "}")
             at = f.end
             line_slots.append((slot_id, f))
         text.append(raw.plain[at:])
@@ -860,7 +749,7 @@ def slot_answer(answer: str) -> Slotted:
         hidden = bool(lines and lines[-1].hidden) or shown + joined > MAX_ANSWER_CHARS
         if not hidden:
             shown += joined
-        lines.append(Line(raw.kind, raw.plain, tokened, tuple(tokens), raw.follows, hidden))
+        lines.append(Line(raw.kind, raw.plain, tokened, raw.follows, hidden))
         for slot_id, f in line_slots:
             statement = next((index for s, e, index in statements.get(k, ()) if s <= f.start < e), None)
             written = raw.plain[f.start:f.end]
@@ -885,29 +774,41 @@ def _strengths(pack: str) -> str:
     return "/".join(m.group(0).upper() for m in _STRENGTH_PART.finditer(pack or ""))
 
 
-# ---- the question ----
-def slot_question(question: str, slotted: Slotted) -> str:
-    """The question as the model is shown it: braces and number characters as in the answer,
-    each of its numbers shown as the first visible slot of the answer with the same kind and
-    value (a period by its months, one of the same family first: "Jun–Aug 2026" is the
-    window, not the "three" of "the last three months" bound to it), else NOT_IN_ANSWER. Codes
-    stay as written."""
-    text, _dropped = _clean(question or "")
-    found, _names = _find(text)
-    out, at = [], 0
+# ---- a text written with figures ----
+def slot_text(text: str, slotted: Slotted) -> tuple[str, int]:
+    """`text` (a spoken summary written with figures) in slot form, and how many of its figures
+    the answer has no visible slot for. Cleaned as the answer is (_clean: braces become brackets,
+    so the text can never write a slot of its own; number characters that are not ASCII made
+    digits, and one no voice says counted as missing), signs placed (one that cannot be placed
+    is missing too). Each figure becomes the answer's slot of the same kind and value (same_slot):
+    a period by its months, one of the same family first, and of several such slots the first
+    this text has not used yet, so "KR at ₹5 L and HSR at ₹5 L" says two of them. Names that
+    hold digits (codes, packs, hyphenated names) stay as written."""
+    clean, missing = _clean(text or "")
+    placed = speech.place_signs(clean)
+    missing += placed.count(speech.UNREAD)
+    placed = placed.replace(speech.UNREAD, "")
+    found, _names = _find(placed)
+    out, at, used = [], 0, set()
     for f in found:
-        match = same_slot(slotted, f)
-        out.append(text[at:f.start] + ("{" + match.id + "}" if match else NOT_IN_ANSWER))
+        match = same_slot(slotted, f, used)
+        if match is None:
+            missing += 1
+            out.append(placed[at:f.end])
+        else:
+            used.add(match.id)
+            out.append(placed[at:f.start] + "{" + match.id + "}")
         at = f.end
-    out.append(text[at:])
-    return "".join(out)[:MAX_QUESTION_CHARS]
+    out.append(placed[at:])
+    return "".join(out), missing
 
 
-def same_slot(slotted: Slotted, found: _Found) -> Optional[Slot]:
-    """The first visible slot with the kind and value of a figure `found` elsewhere (_find), one
-    of its family first."""
+def same_slot(slotted: Slotted, found: _Found, used: frozenset[str] | set[str] = frozenset()) -> Optional[Slot]:
+    """The visible slot with the kind and value of a figure `found` elsewhere (_find), one of its
+    family first, and of those the first not in `used` (else the first)."""
     same = [s for s in slotted.slots if not s.hidden and s.kind == found.kind and _same(s, found)]
-    return next((s for s in same if s.family == found.family), same[0] if same else None)
+    best = [s for s in same if s.family == found.family] or same
+    return next((s for s in best if s.id not in used), best[0] if best else None)
 
 
 def _same(slot: Slot, found: _Found) -> bool:
@@ -971,14 +872,12 @@ class Use(NamedTuple):
 
 class Reply(NamedTuple):
     """A parsed reply: its text with each token canonical and each repeated unit taken out, the
-    slot uses in order, the first fault (None when it parsed) with the parts at fault (`items`,
-    for the correction; never logged), and each multiple word ("doubled") it says, with where,
-    for the claim check to prove or reject."""
+    slot uses in order, and the first fault (None when it parsed) with the parts at fault
+    (`items`, for the correction; never logged)."""
     text: str
     uses: tuple[Use, ...]
     fault: Optional[str]
     items: tuple[str, ...]
-    multiples: tuple[tuple[str, int], ...]
 
     @property
     def neutral(self) -> str:
@@ -987,7 +886,7 @@ class Reply(NamedTuple):
 
 
 def _faulty(text: str, fault: str, items: list[str]) -> Reply:
-    return Reply(text, (), fault, tuple(items), ())
+    return Reply(text, (), fault, tuple(items))
 
 
 def _unit_key(word: str) -> str:
@@ -1048,8 +947,8 @@ def parse(content: str, slotted: Slotted) -> Reply:
         return _faulty(text, "format", [])
     visible = slotted.visible
     unknown = [m.group(0) for m in TOKEN.finditer(text) if m.group(1) + m.group(2) not in visible]
-    if NOT_IN_ANSWER in text or unknown:
-        return _faulty(text, "unknown_slot", unknown or [NOT_IN_ANSWER])
+    if unknown:
+        return _faulty(text, "unknown_slot", unknown)
     # step 3: written as shown
     outside = TOKEN.sub(lambda m: " " * len(m.group(0)), text)
     bad = [m.group(0) for m in _BRACKETED_ID.finditer(outside)]
@@ -1134,11 +1033,18 @@ def parse(content: str, slotted: Slotted) -> Reply:
              if not any(s <= m.start() < e for s, e, _v in words)]   # "five lakh" is one number
     free += [m.group(0) for m in _NUMBER_PHRASES.finditer(blanked)]
     free += [ch for ch in blanked if unicodedata.category(ch)[0] == "N" and not ch.isdigit()]
+    free += [m.group(0) for m in MULTIPLE_WORDS.finditer(blanked) if m.group(0).lower() not in _multiples(slotted)]
     if free:
         return _faulty(text, "free_number", [_hinted(item, slotted) for item in free])
     uses = tuple(Use(m.group(1) + m.group(2), m.start(), m.end()) for m in TOKEN.finditer(text))
-    multiples = tuple((m.group(0).lower(), m.start()) for m in MULTIPLE_WORDS.finditer(blanked))
-    return Reply(text, uses, None, (), multiples)
+    return Reply(text, uses, None, ())
+
+
+def _multiples(slotted: Slotted) -> frozenset[str]:
+    """The multiple words ("doubled", "half") the answer's visible lines write, in lower case: a
+    reply may say only these, as written."""
+    return frozenset(m.group(0).lower() for line in slotted.lines if not line.hidden
+                     for m in MULTIPLE_WORDS.finditer(line.plain))
 
 
 def _named_spans(text: str, slotted: Slotted) -> list[tuple[int, int]]:
