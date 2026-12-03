@@ -547,3 +547,67 @@ def test_brands_for_one_section_are_its_own_ranked_by_its_gain(client, data):
     # no out-of-formulary table here: that section offers nothing
     assert get(client, "/spend/brands", Plant="HC05", Month=AUG, Section="oof")["brands"] == []
     assert client.get("/spend/brands", params={"Section": "attis"}).status_code == 400
+
+
+# ---------- v8: units, regions, years, the formulary status of a sales line, MNC ----------
+# Each switch row's status comes from the formulary build's sales_items, by (month, material):
+# 101001 formulary, 201002 out of formulary, 101005 non-formulary, 300001 a consumable (none).
+SALES_GROUPS = {"101001": ("A", "Onco Drugs"), "201002": ("B", "Other Drugs"), "101005": ("C", "Onco Drugs"),
+                "300001": ("X", "Consumables")}
+
+
+def write_sales_items(folder) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([{"period": p, "plant": KR, "material": m, "formulary_group": g, "category": c, "cost": 1.0}
+                  for p in (JUL, AUG) for m, (g, c) in SALES_GROUPS.items()]
+                 ).to_parquet(folder / "sales_items.parquet", index=False)
+
+
+@pytest.fixture()
+def sales(data, monkeypatch):
+    monkeypatch.setattr(settings, "FORMULARY_DATA_DIR", str(data / "formulary"))
+    write_sales_items(data / "formulary")
+    (data / "reference" / "plant_region.csv").write_text("plant,region,source,note\nHC05,Karnataka,test,\n")
+    spend.clear_caches()
+    return data
+
+
+def test_status_comes_from_the_sales_lines(client, sales):
+    scheme = get(client, "/spend/scheme/overview", Month=AUG)
+    # formulary: 101001 rows 1, 2, 6 -> 1200 + 600 + 600
+    f = get(client, "/spend/scheme/overview", Month=AUG, Status="formulary")
+    assert f["headline"]["saving_missed"] == 2400.0 and f["scope"]["statuses"] == ["formulary"]
+    # every drug status leaves the suture (a consumable, no status) out: 2658 - 8
+    drugs = get(client, "/spend/scheme/overview", Month=AUG, Status="formulary,non-formulary,out-of-formulary")
+    assert drugs["headline"]["saving_missed"] == scheme["headline"]["saving_missed"] - 8.0
+    # cash: out of formulary is 201002, row c3: 6 x (120 - 50)
+    c = get(client, "/spend/cash/overview", Month=AUG, Status="out-of-formulary")
+    assert c["headline"]["margin_loss"] == pytest.approx(420.0)
+    assert client.get("/spend/scheme/overview", params={"Status": "nope"}).status_code == 400
+
+
+def test_units_regions_and_years(client, sales):
+    two = get(client, "/spend/attis/overview", Month=AUG, Plant="HC05,HC06")
+    assert two["headline"] == overview(client, Month=AUG)["headline"]
+    assert [(h["plant"], h["selected"]) for h in two["by_hospital"]] == [(KR, True), (DR, True)]
+    assert two["scope"]["plant_name"] == "2 hospitals"
+    k = get(client, "/spend/attis/overview", Month=AUG, Region="Karnataka")
+    # KR's Attis rows 1-3: 1200 + 600 + 200; DR (not in the region file) is Not assigned
+    assert k["headline"]["saving_missed"] == 2000.0 and [h["plant"] for h in k["by_hospital"]] == [KR]
+    na = get(client, "/spend/attis/overview", Month=AUG, Region="Not assigned")
+    assert [h["plant"] for h in na["by_hospital"]] == [DR]
+    fy = get(client, "/spend/attis/overview", FY="FY 2026-27")
+    assert fy["scope"]["months"] == [JUL, AUG] and fy["scope"]["fy"] == ["2026-27"]
+    seg = get(client, "/spend/scheme/overview", Month=AUG, Segment="onco,consumables")
+    # rows 1, 2, 4, 5, 6: 1200 + 600 + 8 + 50 + 600
+    assert seg["headline"]["saving_missed"] == 2458.0 and seg["scope"]["category"] == "onco,consumables"
+    cash = get(client, "/spend/cash/overview", Month=AUG, Payer="CASH,CASH(TPA)")
+    assert cash["scope"]["payer"] == "ALL" and cash["scope"]["payers"] == []
+
+
+def test_meta_units_carry_their_sections(client, sales):
+    m = get(client, "/spend/meta")
+    assert [(u["plant"], u["region"], u["sections"]) for u in m["units"]] == [
+        (DR, "Not assigned", ["scheme", "cash", "attis"]), (KR, "Karnataka", ["scheme", "cash", "attis"])]
+    assert [r["key"] for r in m["regions"]] == ["Karnataka", "Not assigned"]
+    assert [s["key"] for s in m["statuses"]] == ["formulary", "non-formulary", "out-of-formulary"]

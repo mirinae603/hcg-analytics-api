@@ -93,6 +93,9 @@ HCG_SEGMENT_HEADER = "ONCO/NON ONCO"
 
 # --- Masters -------------------------------------------------------------------------
 ITEM_MASTER_SHEET = "Sheet1"
+# The Item Master's code column: 'Material' in HCG's files to May-26, 'Material code' from the
+# June-26 re-issue (23-10-2026). Either is read; the first one a header holds wins.
+ITEM_MASTER_CODE_HEADERS = ("MATERIAL", "MATERIAL CODE")
 PAYER_MASTER_SHEET = "Sheet1"
 PAYER_BUCKET_PREFIX = "FINAL AFTER DISCUSSION"   # 'Final after Discussion 5.2.2026'
 
@@ -128,6 +131,16 @@ MIS_MONTHLY = "hcg_mis_monthly"           # unit x month x segment: HCG's rupee 
 MIS_PAN = "hcg_mis_pan"                   # month: HCG's printed PAN %, and recomputed
 MIS_TABLES = (MIS_UNITS, MIS_COMPLIANCE, MIS_MONTHLY, MIS_PAN)
 MIS_VALIDATION_FILE = "hcg_mis_validation.json"
+
+# --- HCG's list of MNC and immunotherapy products (app/etl/formulary/mnc.py) --------------
+# 'LIST OF MNC AND IMMUNOTHERAPHY PRODUCTS.xlsx' (received 31-10-2026; HCG spells it so),
+# anywhere under FORMULARY_RAW_DIR: one sheet, one row per material code, its group in 'Remarks'.
+MNC_FILE_RE = re.compile(r"\bMNC\b.*\bIMMUNOTHERAP", re.I)
+MNC_GROUP_HEADER = "REMARKS"
+MNC_GROUPS_FILE = "mnc_groups.csv"          # reference: HCG's Remarks wording -> our group key
+MNC_GROUP_KEYS = ("mnc-immuno", "indian-immuno", "mnc-other")
+MNC_ITEMS = "mnc_items"                     # published: material -> mnc_group, codes only
+MNC_VALIDATION_FILE = "mnc_validation.json"
 
 # Never allowed in a committed table (checked before publishing).
 FORBIDDEN_COLUMNS = frozenset({

@@ -21,8 +21,14 @@ or this process):
 
 Lines: the receipts of HCG's out-of-formulary workings (movement 101, drug series 1 and 2,
 without S.Loc S125 and the BH*, HM03, HM04 plants) of EVERY GRN month, every formulary class.
-Purchases carry no patient type, payer or doctor: an overview ignores Type= and Payer= and
-says so.
+Purchases carry no patient type, payer or doctor: an overview validates Type= and Payer=, does
+not apply them, and says so (scope.not_applied and the notes).
+
+Plant takes a comma list of units, Region and FY narrow the scope like the hospital and months.
+Status (formulary status) and Mnc (HCG's MNC list) narrow the purchases counted, like Vendor= and
+Material=, while the usual cheapest stays the whole selection's. A purchase's formulary status is
+its month's own Item Master class (purchase_generic.formulary_class): months without their own
+Item Master have none, so a status filter leaves them out, with a note.
 
 Price variation. A product is a molecule_key — molecule | strength | form | kind, as
 app/etl/purchase/molecule.py reads the Item Master's minor group and description. The unit
@@ -68,7 +74,9 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api import formulary as F
+from app.api import item_tags
 from app.core import data_access as da
+from app.core import regions
 from app.core import table_query as tq
 from app.core.config import settings
 from app.etl.formulary import classify as K
@@ -137,7 +145,8 @@ def _table(name: str) -> pd.DataFrame:
 
 def _version() -> tuple:
     d = _data_dir()
-    return (str(d),) + tuple(F._stamp(d / f"{t}.parquet") for t in TABLES) + (F._stamp(d / C.VALIDATION_FILE),)
+    return ((str(d),) + tuple(F._stamp(d / f"{t}.parquet") for t in TABLES) + (F._stamp(d / C.VALIDATION_FILE),)
+            + item_tags.stamp() + (regions.stamp(),))
 
 
 def _validation() -> Optional[dict]:
@@ -172,11 +181,14 @@ def clear_caches() -> None:
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
 class Scope(NamedTuple):
-    plant: Optional[str]            # SAP plant code; None => all hospitals
-    months: tuple                   # periods 'YYYY-MM'
-    segment: Optional[str]          # 'onco' / 'non-onco'; None => both
-    vendor: Optional[str] = None    # Vendor= (a supplier's name, or one SAP supplier code): its purchases only
-    material: Optional[str] = None  # Material= (a brand): its purchases only
+    plants: Optional[tuple]           # SAP plant codes; None => all hospitals
+    months: tuple                     # periods 'YYYY-MM'
+    segment: Optional[str]            # 'onco' / 'non-onco'; None => both
+    vendor: Optional[str] = None      # Vendor= (a supplier's name, or one SAP supplier code): its purchases only
+    material: Optional[str] = None    # Material= (a brand): its purchases only
+    regions: Optional[tuple] = None   # regions.py labels; None => every region
+    statuses: Optional[tuple] = None  # item_tags.STATUSES keys: the purchases counted (like Vendor=)
+    mnc: Optional[tuple] = None       # item_tags.MNC_FILTER keys: the purchases counted (like Vendor=)
 
 
 @_cache
@@ -188,14 +200,15 @@ def _periods(name: str) -> list:
     return _periods_at(name, _version())
 
 
-def _months_arg(month, periods: list) -> tuple:
-    return F._months_arg(month, periods, "purchase")
+def _months_arg(month, periods: list, fy=None) -> tuple:
+    return F._months_arg(month, periods, "purchase", fys=F._fys_arg(fy, periods, "purchase"))
 
 
 def _segment_arg(segment, category) -> Optional[str]:
-    """Segment=onco|non-onco, or the app-wide Category= (Onco Drugs / Other Drugs): the purchase
-    scope holds drugs only (material series 1 and 2)."""
-    seg = F._choice(segment, F._SEGMENT_IN, "Segment")
+    """Segment=onco|non-onco (onco,non-onco is both), or the app-wide Category= (Onco Drugs /
+    Other Drugs): the purchase scope holds drugs only (material series 1 and 2)."""
+    segs = F._choices(segment, F._SEGMENT_IN, "Segment")
+    seg = segs[0] if segs else None
     cat = da.resolve_category(F._str(category))
     if cat:
         by_cat = K.SEGMENT_KEY.get(cat)
@@ -208,15 +221,34 @@ def _segment_arg(segment, category) -> Optional[str]:
     return seg
 
 
-def _scope(name: str, Plant, Month, Segment, Category, Vendor=None, Material=None) -> Scope:
+def _scope(name: str, Plant, Month, Segment, Category, Vendor=None, Material=None, *, Region=None, FY=None,
+           Status=None, Mnc=None) -> Scope:
     periods = _periods(name)                # 503 first: nothing below means anything without data
-    return Scope(plant=F._plant_arg(Plant), months=_months_arg(Month, periods),
-                 segment=_segment_arg(Segment, Category), vendor=F._str(Vendor), material=F._code(Material))
+    return Scope(plants=F._plants_arg(Plant), months=_months_arg(Month, periods, FY),
+                 segment=_segment_arg(Segment, Category), vendor=F._str(Vendor), material=F._code(Material),
+                 regions=F._regions_arg(Region), statuses=F._statuses_arg(Status), mnc=F._mnc_arg(Mnc))
 
 
-def _ignored(**filters) -> tuple:
-    """The page filters sent that a purchase cannot apply (it has no patient type or payer)."""
-    return tuple(k for k, v in filters.items() if (F._str(v) or "ALL").upper() != "ALL")
+# Purchases are not linked to a patient: Type= and Payer= are validated and reported, never applied.
+PURCHASE_FILTER_WORDS = {"Type": "Patient type", "Payer": "Payer"}
+WHY_PURCHASES = "Purchases are not linked to a patient, so the {filter} filter does not apply here."
+NOTE_PURCHASES = "Purchases are not linked to a patient, so the {filters} filter{s} not apply here."
+
+
+def purchase_not_applied(**given) -> tuple:
+    """A formulary.NotApplied for each patient filter given (its parsed value is not None)."""
+    return tuple(F.NotApplied(k, WHY_PURCHASES.format(filter=PURCHASE_FILTER_WORDS[k]))
+                 for k, v in given.items() if v is not None)
+
+
+def purchase_note(not_applied: tuple) -> str:
+    """The notes' one line for the patient filters a purchase view was given."""
+    words = [PURCHASE_FILTER_WORDS[n.filter] for n in not_applied]
+    return NOTE_PURCHASES.format(filters=" and ".join(words), s="s do" if len(words) > 1 else " does")
+
+
+def _not_applied(Type, Payer) -> tuple:
+    return purchase_not_applied(Type=F._type_arg(Type), Payer=F._payers_arg(Payer))
 
 
 def _limit(limit) -> int:
@@ -225,12 +257,15 @@ def _limit(limit) -> int:
 
 # ── Filtering and echoes ──────────────────────────────────────────────────────
 def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True, segment=True, drill=True) -> pd.DataFrame:
-    """Rows of `df` in the page's scope (hospital, months, segment) and, with `drill`, of the
-    purchases Vendor= / Material= narrow to. The flags drop a filter for the views that
-    ignore it."""
+    """Rows of `df` in the page's scope (hospital, region, months, segment) and, with `drill`, of
+    the purchases Vendor= / Material= / Status= / Mnc= narrow to. The flags drop a filter for the
+    views that ignore it (plant=False drops the Unit filter only: a ranking keeps to the regions
+    picked)."""
     m = pd.Series(True, index=df.index)
-    if plant and sc.plant:
-        m &= df["plant"].astype(str) == sc.plant
+    if plant and sc.plants:
+        m &= df["plant"].astype(str).isin(sc.plants)
+    if sc.regions:
+        m &= regions.regions_of(df["plant"]).isin(sc.regions)
     if months:
         m &= df["period"].astype(str).isin(sc.months)
     if segment and sc.segment:
@@ -239,7 +274,26 @@ def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True, segment=True, 
         m &= df["material"].astype(str) == sc.material
     if drill and sc.vendor:
         m &= (df["vendor"] == K.norm_text(sc.vendor)) | (df["vendor_code"].astype(str) == F._code(sc.vendor))
+    if drill and sc.statuses:
+        m &= _purchase_status(df).isin(sc.statuses)
+    if drill and sc.mnc:
+        m &= item_tags.mnc_mask(df, sc.mnc)
     return df[m]
+
+
+@_cache
+def _status_book_at(version: tuple) -> pd.Series:
+    """Formulary status per (period, material) of the purchases, from the month's own Item Master
+    class purchase_generic carries; the months without one have none."""
+    g = _table(C.GENERIC).dropna(subset=["formulary_class"]).drop_duplicates(["period", "material"])
+    status = g["formulary_class"].map(K.formulary_group).map(item_tags.STATUS_OF_GROUP)
+    return pd.Series(status.to_numpy(),
+                     index=pd.MultiIndex.from_arrays([g["period"].astype(str), g["material"].astype(str)]))
+
+
+def _purchase_status(df: pd.DataFrame) -> pd.Series:
+    keys = pd.MultiIndex.from_arrays([df["period"].astype(str), df["material"].astype(str)])
+    return pd.Series(_status_book_at(_version()).reindex(keys).to_numpy(), index=df.index)
 
 
 def _names() -> dict:
@@ -247,9 +301,21 @@ def _names() -> dict:
     return tq._plant_names()
 
 
-def _scope_echo(sc: Scope, *, molecule: Optional[str] = None, ignored: tuple = ()) -> dict:
-    out = {"plant": sc.plant or "ALL", "plant_name": _names().get(sc.plant, sc.plant) if sc.plant else "All Hospitals",
-           "months": list(sc.months), "category": sc.segment or "ALL"}
+def _units(sc: Scope) -> dict:
+    """The units picked as formulary.unit_echo words them; purchases name a unit by its SAP plant
+    only (no HIS name)."""
+    return F.unit_echo(sc.plants, _names(), his_name=lambda plant: None)
+
+
+def _scope_echo(sc: Scope, *, molecule: Optional[str] = None, not_applied: tuple = ()) -> dict:
+    """The filters as applied. `ignored` (when any) names the patient filters given, as before
+    `not_applied` ([{filter, why}]) said why."""
+    unit = _units(sc)
+    out = {"plant": unit["plant"], "plants": unit["plants"], "plant_name": unit["plant_name"],
+           "regions": list(sc.regions or ()), "months": list(sc.months), "fy": sorted({F._fy(m) for m in sc.months}),
+           "category": sc.segment or "ALL", "statuses": list(sc.statuses or ()), "mnc": list(sc.mnc or ()),
+           "not_applied": F.not_applied_echo(not_applied)}
+    ignored = tuple(n.filter for n in not_applied)
     if sc.vendor:
         out["vendor"] = sc.vendor
     if sc.material:
@@ -303,9 +369,10 @@ NOTE_PRICE_VIEWS = ("Every month ignores the Month filter and sets each month ag
                     "hospital ranking ignores the hospital selector and sets each hospital against the usual "
                     "cheapest of all hospitals together, which can be above or below a hospital's own.")
 NOTE_NOT_COMPARED = "Not compared (counted in the value only): " + "; ".join(NOT_COMPARED.values()) + "."
-NOTE_DRILL = ("A vendor or brand is selected: only its purchases are counted, set against the usual cheapest of "
-              "the whole selection (every vendor and brand).")
-NOTE_IGNORED = "Purchases have no patient type or payer, so the {filters} filter does not apply to this section."
+NOTE_DRILL = ("A vendor, brand, formulary status or MNC group is selected: only its purchases are counted, set "
+              "against the usual cheapest of the whole selection (every vendor and brand).")
+NOTE_STATUS_NO_MASTER = ("Months without their own Item Master ({months}) have no formulary status, so a status "
+                         "filter leaves them out.")
 NOTE_MONTHS = ("Several months are selected: amounts are summed first and the % is taken once — never an "
                "average of monthly percentages.")
 NOTE_GENERIC_VALUES = ("Value = Total Amount without tax (the price after discount). Extra vs generic: a branded "
@@ -330,8 +397,16 @@ def _note_scope() -> str:
                              file=(v.get("scope") or {}).get("file") or C.SCOPE_FILE)
 
 
-def _ignored_notes(ignored: tuple) -> list:
-    return [NOTE_IGNORED.format(filters=" / ".join(ignored))] if ignored else []
+def _filter_notes(sc: Scope, not_applied: tuple) -> list:
+    """The notes the page filters add: the patient filters a purchase cannot apply, and the
+    months a status filter leaves out."""
+    notes = [purchase_note(not_applied)] if not_applied else []
+    if sc.statuses:
+        im = _item_master_periods()
+        without = [m for m in sc.months if m not in im]
+        if without:
+            notes.append(NOTE_STATUS_NO_MASTER.format(months=", ".join(tq.month_label(m) for m in without)))
+    return notes
 
 
 def _price_rule() -> dict:
@@ -509,7 +584,7 @@ def _by_hospital(every: pd.DataFrame, network: pd.DataFrame, sc: Scope) -> list:
     return [{"plant": r["plant"], "name": names.get(r["plant"], r["plant"]),
              **{k: r[k] for k in ("value", "at_cheapest", "extra_paid", "extra_pct", "price_index", "molecules",
                                   "lines")},
-             "rank": i + 1, "selected": r["plant"] == sc.plant} for i, r in enumerate(da._clean_records(g))]
+             "rank": i + 1, "selected": r["plant"] in (sc.plants or ())} for i, r in enumerate(da._clean_records(g))]
 
 
 def _by_month(rows: pd.DataFrame, base: pd.DataFrame, periods: list) -> list:
@@ -627,12 +702,14 @@ def _molecule_detail(comp: pd.DataFrame, cheapest: pd.DataFrame, view: pd.DataFr
 def spend_prices_overview(Plant: str = Query(None), Month: str = Query(None), Segment: str = Query(None),
                           Category: str = Query(None), Molecule: str = Query(None), Vendor: str = Query(None),
                           Material: str = Query(None), Type: str = Query(None), Payer: str = Query(None),
-                          limit: int = Query(MOLECULE_LIMIT)):
+                          limit: int = Query(MOLECULE_LIMIT), Region: str = Query(None), FY: str = Query(None),
+                          Status: str = Query(None), Mnc: str = Query(None)):
     """Price variation for the selection. Molecule= (a molecule_key) picks the product whose
     purchases and vendors are shown (default: the one with the most extra paid); `limit` caps
     the products sent for the chart (most extra paid first)."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material)
-    return _prices_overview_cached(sc, F._str(Molecule), _limit(limit), _ignored(Type=Type, Payer=Payer), _version())
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
+                Mnc=Mnc)
+    return _prices_overview_cached(sc, F._str(Molecule), _limit(limit), _not_applied(Type, Payer), _version())
 
 
 def _product_key(view: pd.DataFrame, molecule: str) -> str:
@@ -647,7 +724,8 @@ def _product_key(view: pd.DataFrame, molecule: str) -> str:
 
 
 @_cache
-def _prices_overview_cached(sc: Scope, molecule: Optional[str], limit: int, ignored: tuple, version: tuple) -> dict:
+def _prices_overview_cached(sc: Scope, molecule: Optional[str], limit: int, not_applied: tuple,
+                            version: tuple) -> dict:
     t = _table(C.PRICES)
     rows = _cut(t, sc)
     comp = _compared(rows)
@@ -668,7 +746,7 @@ def _prices_overview_cached(sc: Scope, molecule: Optional[str], limit: int, igno
         "vendors": int(rows["vendor"].nunique()), "hospitals": int(rows["plant"].nunique()),
         # one hospital: what it paid above the usual cheapest of ALL hospitals (its ranking row)
         "extra_paid_vs_network_cheapest": (next((h["extra_paid"] for h in by_hospital if h["selected"]), 0.0)
-                                           if sc.plant else None),
+                                           if F._one(sc.plants) else None),
     }
 
     key = _product_key(view, molecule) if molecule else (str(view["molecule_key"].iloc[0]) if len(view) else None)
@@ -676,18 +754,18 @@ def _prices_overview_cached(sc: Scope, molecule: Optional[str], limit: int, igno
     vendors = _vendors(comp, cheapest["cheapest_price"])
 
     names = _names()
-    notes = [_note_scope(), NOTE_PRICE_VALUES, NOTE_NOT_COMPARED, NOTE_PRICE_VIEWS, *_ignored_notes(ignored)]
+    notes = [_note_scope(), NOTE_PRICE_VALUES, NOTE_NOT_COMPARED, NOTE_PRICE_VIEWS, *_filter_notes(sc, not_applied)]
     if len(sc.months) > 1:
         notes.append(NOTE_PRICE_MONTHS)
-    if sc.vendor or sc.material:
+    if sc.vendor or sc.material or sc.statuses or sc.mnc:
         notes.append(NOTE_DRILL)
     if molecule and chosen is None:
         notes.append(f"{molecule} was not bought at a comparable price in this selection.")
-    if sc.plant and rows.empty:
-        notes.append(f"{names.get(sc.plant, sc.plant)} has no purchase in this selection.")
+    if sc.plants and rows.empty:
+        notes.append(f"{_units(sc)['plant_name']} has no purchase in this selection.")
     return {
         "headline": headline,
-        "scope": _scope_echo(sc, molecule=key, ignored=ignored),
+        "scope": _scope_echo(sc, molecule=key, not_applied=not_applied),
         "molecules": da._clean_records(view.head(limit)[CHART_COLUMNS]),
         "molecules_total": int(len(view)),
         "molecule": chosen,
@@ -723,9 +801,13 @@ def _vendor_name(vendor: str) -> str:
 
 def _chips(sc: Scope) -> tuple:
     """The page filters a list was aggregated over, as table scope chips."""
-    chips = [tq.plant_chip(sc.plant), tq.months_chip(sc.months, _periods(C.PRICES))]
+    chips = [tq.plants_chip(sc.plants), *F.list_chips(sc), tq.months_chip(sc.months, _periods(C.PRICES))]
     if sc.segment:
         chips.append(tq.chip("Segment", "Material type", sc.segment, SEGMENT_LABELS[sc.segment]))
+    if sc.statuses:
+        chips.append(tq.list_chip("Status", "Formulary status", sc.statuses, item_tags.STATUSES))
+    if sc.mnc:
+        chips.append(tq.list_chip("Mnc", "MNC list", sc.mnc, item_tags.MNC_FILTER))
     if sc.vendor:
         chips.append(tq.chip("Vendor", "Vendor", sc.vendor, _vendor_name(sc.vendor)))
     if sc.material:
@@ -736,12 +818,14 @@ def _chips(sc: Scope) -> tuple:
 @router.get("/spend/prices/molecules")
 def spend_prices_molecules(request: Request, Plant: str = Query(None), Month: str = Query(None),
                            Segment: str = Query(None), Category: str = Query(None), Vendor: str = Query(None),
-                           Material: str = Query(None)):
+                           Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                           Status: str = Query(None), Mnc: str = Query(None)):
     """Every product of the selection, most extra paid first (Contract A: paging, sort, search,
     f.form / f.varies / f.category facets, sums for the Total row). Vendor= / Material= keep
     one vendor's or brand's purchases, set against the selection's usual cheapest. `rule` is the
     overview's block, so the table's method can print the thresholds its columns use."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material)
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
+                Mnc=Mnc)
     page = F._page(request, _molecules_cached(sc, _version()), LIST_SUMS, facets=LIST_FACETS, scope=_chips(sc))
     return {**page, "rule": _price_rule()}
 
@@ -760,14 +844,16 @@ LOW_FACETS = (tq.Facet("minor_group", "Product"), tq.VENDOR)
 @router.get("/spend/prices/low")
 def spend_prices_low(request: Request, Plant: str = Query(None), Month: str = Query(None),
                      Segment: str = Query(None), Category: str = Query(None), Vendor: str = Query(None),
-                     Material: str = Query(None)):
+                     Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                     Status: str = Query(None), Mnc: str = Query(None)):
     """Every unusually low purchase of the selection for HCG to check, one row per hospital x
     brand x supplier, furthest under the usual cheapest first (Contract A: paging, sort, search,
     f.plant / f.minor_group / f.vendor_name facets, sums for the Total row; the Export CSV pages
     through it). The same groups, figures and order as the overview's low_prices, whose `items`
     are the first TOP_N of this list; `rule` is the overview's block, so the page words the
     threshold from it."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material)
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
+                Mnc=Mnc)
     page = F._page(request, _low_cached(sc, _version()), LOW_SUMS, facets=LOW_FACETS, scope=_chips(sc))
     return {**page, "rule": _price_rule()}
 
@@ -902,15 +988,17 @@ def _definition() -> dict:
 @router.get("/spend/generic/overview")
 def spend_generic_overview(Plant: str = Query(None), Month: str = Query(None), Segment: str = Query(None),
                            Category: str = Query(None), Material: str = Query(None), Type: str = Query(None),
-                           Payer: str = Query(None)):
-    """Generic vs branded purchases for the selection; Material= narrows every view to one
-    brand."""
-    sc = _scope(C.GENERIC, Plant, Month, Segment, Category, Material=Material)
-    return _generic_overview_cached(sc, _ignored(Type=Type, Payer=Payer), _version())
+                           Payer: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                           Status: str = Query(None), Mnc: str = Query(None)):
+    """Generic vs branded purchases for the selection; Material= (and Status=, Mnc=) narrows every
+    view to those purchases."""
+    sc = _scope(C.GENERIC, Plant, Month, Segment, Category, Material=Material, Region=Region, FY=FY,
+                Status=Status, Mnc=Mnc)
+    return _generic_overview_cached(sc, _not_applied(Type, Payer), _version())
 
 
 @_cache
-def _generic_overview_cached(sc: Scope, ignored: tuple, version: tuple) -> dict:
+def _generic_overview_cached(sc: Scope, not_applied: tuple, version: tuple) -> dict:
     t = _table(C.GENERIC)
     cur = _cut(t, sc)
     names = _names()
@@ -928,7 +1016,7 @@ def _generic_overview_cached(sc: Scope, ignored: tuple, version: tuple) -> dict:
 
     hb = _generic_sums(_cut(t, sc, plant=False), ["plant"])
     by_hospital = [{"plant": r["plant"], "name": names.get(r["plant"], r["plant"]), **_generic_block(r),
-                    "rank": None, "selected": r["plant"] == sc.plant} for r in hb.to_dict("records")]
+                    "rank": None, "selected": r["plant"] in (sc.plants or ())} for r in hb.to_dict("records")]
     # most paid above the generics first
     by_hospital.sort(key=lambda x: (-x["extra_vs_generic"], -x["branded_value"], x["plant"]))
     for i, x in enumerate(by_hospital):
@@ -944,7 +1032,7 @@ def _generic_overview_cached(sc: Scope, ignored: tuple, version: tuple) -> dict:
                  for k, label in Gn.CLASS_SOURCES.items()]
 
     compliance = _compliance(cur, sc.months)
-    notes = [_note_scope(), NOTE_GENERIC_VALUES, NOTE_GENERIC_VIEWS, *_ignored_notes(ignored)]
+    notes = [_note_scope(), NOTE_GENERIC_VALUES, NOTE_GENERIC_VIEWS, *_filter_notes(sc, not_applied)]
     missing = compliance["months_without_item_master"]
     if missing:
         words = {"missing": ", ".join(tq.month_label(p) for p in missing), "verb": "has" if len(missing) == 1 else "have"}
@@ -952,9 +1040,9 @@ def _generic_overview_cached(sc: Scope, ignored: tuple, version: tuple) -> dict:
                      if compliance["months"] else NOTE_NO_COMPLIANCE.format(**words))
     if len(sc.months) > 1:
         notes.append(NOTE_MONTHS)
-    if sc.plant and cur.empty:
-        notes.append(f"{names.get(sc.plant, sc.plant)} has no purchase in this selection.")
-    return {"headline": headline, "scope": _scope_echo(sc, ignored=ignored), "by_month": by_month,
+    if sc.plants and cur.empty:
+        notes.append(f"{_units(sc)['plant_name']} has no purchase in this selection.")
+    return {"headline": headline, "scope": _scope_echo(sc, not_applied=not_applied), "by_month": by_month,
             "by_hospital": by_hospital, "by_segment": by_segment, "by_source": by_source,
             "compliance": compliance, "top_molecules": _top_branded(cur), "definition": _definition(),
             "estimated": True, "rule": _generic_rule(), "months_available": _months_available(C.GENERIC),

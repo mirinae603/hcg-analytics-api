@@ -209,10 +209,12 @@ def test_filters_cut_the_headline(client, data):
 
 def test_scope_echoes_the_normalised_filters(client, data):
     s = overview(client, Plant="KABHK", Type="ip", Segment="Non-Onco", Payer="gov", Method="MEAN")["scope"]
-    assert s == {"plant": "HC05", "plant_name": "HCG KR, Bangalore", "his_name": "HCG KR, Bangalore",
-                 "months": [AUG], "type": "IP", "segment": "non-onco", "payer": "GOV", "method": "mean",
+    assert s == {"plant": "HC05", "plants": ["HC05"], "plant_name": "HCG KR, Bangalore",
+                 "his_name": "HCG KR, Bangalore", "months": [AUG], "fy": ["2026-27"], "type": "IP",
+                 "segment": "non-onco", "payer": "GOV", "payers": ["GOV"], "regions": [], "statuses": [],
+                 "mnc": [], "method": "mean",
                  # Basis defaults to value, the only view set against HCG's budget
-                 "basis": "value", "budget_judged": True}
+                 "basis": "value", "budget_judged": True, "not_applied": []}
     s = overview(client)["scope"]
     assert s["plant"] == "ALL" and s["his_name"] is None and s["type"] == "ALL"
 
@@ -409,7 +411,8 @@ def test_items_default_to_out_of_formulary_by_value(client, data):
     top = body["data"][0]
     assert top == {"material": "100002", "material_desc": "ONCO B 50MG", "generic_name": "Onco generic B",
                    "manufacturer": "Maker 2", "category": "Onco Drugs", "formulary_class": "OUT OF FORMULARY",
-                   "formulary_group": "B", "cost": 640.0, "qty": 6.0, "lines": 3,
+                   "formulary_group": "B", "formulary_status": "out-of-formulary",
+                   "formulary_status_label": "Out of formulary", "cost": 640.0, "qty": 6.0, "lines": 3,
                    "share_pct": pytest.approx(640 / 790 * 100, abs=1e-4), "hospitals": 2}
 
 
@@ -427,8 +430,9 @@ def test_one_doctors_items(client, data):
     assert b["total"] == 1
     assert b["data"][0] == {"material": "100002", "material_desc": "ONCO B 50MG", "generic_name": "Onco generic B",
                             "manufacturer": "Maker 2", "category": "Onco Drugs",
-                            "formulary_class": "OUT OF FORMULARY", "formulary_group": "B", "cost": 100.0,
-                            "qty": 2.0, "lines": 1, "share_pct": 100.0, "hospitals": 1}
+                            "formulary_class": "OUT OF FORMULARY", "formulary_group": "B",
+                            "formulary_status": "out-of-formulary", "formulary_status_label": "Out of formulary",
+                            "cost": 100.0, "qty": 2.0, "lines": 1, "share_pct": 100.0, "hospitals": 1}
     everywhere = table(client, "/formulary/items", Month=AUG, Doctor="D1")["data"]
     assert [(r["cost"], r["hospitals"]) for r in everywhere] == [(140.0, 2)]
     c = table(client, "/formulary/items", Plant="HC05", Month=AUG, Doctor="D1", Group="C")
@@ -531,3 +535,126 @@ def test_no_patient_or_invoice_fields_in_any_response(client, data):
     text = json.dumps(bodies).upper()
     for banned in ("UHID", "PATNAME", "IP_OPNUMBER", "SALESINVOICENO", "BATCHCODE", "SALES_DATE"):
         assert banned not in text
+
+
+# ---------- several units, regions, payer lists, status and MNC (v8 filters) ----------
+# KR and DR are Karnataka; Rajkot is left out of the region file, so it is Not assigned.
+REGIONS = "plant,region,source,note\nHC05,Karnataka,test,\nHC06,Karnataka,test,\n"
+# HCG's MNC list for the fixture: one MNC immunotherapy drug, one MNC non-immunotherapy drug.
+MNC = {"100001": "mnc-immuno", "200001": "mnc-other"}
+
+
+def write_regions(folder) -> None:
+    (folder / "plant_region.csv").write_text(REGIONS)
+
+
+def write_mnc(folder) -> None:
+    pd.DataFrame({"material": list(MNC), "mnc_group": list(MNC.values())}).to_parquet(
+        folder / "mnc_items.parquet", index=False)
+    (folder / "mnc_validation.json").write_text(json.dumps({"source_file": "LIST.xlsx", "items": len(MNC)}))
+
+
+def test_several_units_pool_their_amounts(client, data):
+    d = overview(client, Plant="HC05,HC06", Month=AUG)
+    h = d["headline"]
+    # KR A 1250 B 250 C 200; DR A 500 (11), B 500 + 40 (12, 15)
+    assert (h["formulary"], h["out_of_formulary"], h["non_formulary"]) == (1750.0, 790.0, 200.0)
+    assert h["pooled_pct"] == pytest.approx(1750 / 2540 * 100, abs=1e-4)
+    # several units have no single budget, like all hospitals; one unit keeps its own
+    assert h["budget_pct"] is None and overview(client, Plant="HC05", Month=AUG)["headline"]["budget_pct"] == 100
+    s = d["scope"]
+    assert (s["plant"], s["plants"], s["plant_name"], s["his_name"]) == ("HC05,HC06", [KR, DR], "2 hospitals", None)
+    # the ranking still shows every unit, the units picked marked
+    assert {r["plant"]: r["selected"] for r in d["by_hospital"]} == {KR: True, DR: True, RAJKOT: False}
+
+
+def test_region_cuts_the_headline_and_the_ranking(client, data):
+    write_regions(data / "reference")
+    k = overview(client, Region="karnataka", Month=AUG, Plant="HC05")
+    assert k["headline"]["formulary"] == 1250.0                        # the Unit filter still applies
+    assert [(r["plant"], r["selected"]) for r in k["by_hospital"]] == [(DR, False), (KR, True)]
+    assert k["scope"]["regions"] == ["Karnataka"]
+    both = overview(client, Region="Karnataka", Month=AUG)["headline"]
+    assert both == overview(client, Plant="HC05,HC06", Month=AUG)["headline"]
+    na = overview(client, Region="Not assigned", Month=AUG)
+    assert (na["headline"]["non_formulary"], [r["plant"] for r in na["by_hospital"]]) == (70.0, [RAJKOT])
+    assert client.get("/formulary/overview", params={"Region": "Kerala"}).status_code == 400
+
+
+def test_payer_list(client, data):
+    h = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH(TPA)")["headline"]
+    # GOV: 1 (A 800), 4 (A 50), 6 (C 200), 8 (A 100); CASH(TPA): 5 (B 150)
+    assert (h["formulary"], h["out_of_formulary"], h["non_formulary"]) == (950.0, 150.0, 200.0)
+    every = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH,CASH(TPA)")
+    assert every["headline"] == overview(client, Plant="HC05", Month=AUG)["headline"]
+    assert every["scope"]["payer"] == "ALL"
+
+
+def test_status_and_mnc_never_change_compliance(client, data):
+    write_mnc(data / "formulary")
+    plain = overview(client, Month="ALL")
+    for params in ({"Status": "out-of-formulary"}, {"Status": "formulary,B"}, {"Mnc": "mnc-immuno"}):
+        d = overview(client, Month="ALL", **params)
+        for key in ("headline", "trend", "segments", "by_type", "by_hospital", "network", "unit_mix_total",
+                    "by_class", "scheme", "consumption", "by_payer"):
+            assert d[key] == plain[key], (params, key)
+        (na,) = d["scope"]["not_applied"]
+        assert na["filter"] == next(iter(params)) and na["why"] in d["notes"]
+    assert plain["scope"]["not_applied"] == []
+    doctors = table(client, "/formulary/doctors", Month="ALL", Status="formulary")
+    assert doctors["not_applied"][0]["why"] == formulary.WHY_STATUS_DOCTORS
+    assert doctors["data"] == table(client, "/formulary/doctors", Month="ALL")["data"]
+    scheme = table(client, "/formulary/scheme/items", Month="ALL", Mnc="mnc-other")
+    assert scheme["not_applied"][0]["why"] == formulary.WHY_MNC_SCHEME
+    assert client.get("/formulary/overview", params={"Status": "maybe"}).status_code == 400
+
+
+def test_mnc_before_the_list_is_built_is_a_503(client, data):
+    r = client.get("/formulary/overview", params={"Mnc": "mnc-immuno"})
+    assert r.status_code == 503 and "python -m app.etl.formulary.mnc" in r.json()["detail"]
+    m = table(client, "/formulary/meta")
+    assert m["mnc_groups"] == [] and m["mnc_measures"] == [] and m["mnc_list"] is None
+
+
+def test_items_by_status(client, data):
+    write_mnc(data / "formulary")
+    two = table(client, "/formulary/items", Month=AUG, Status="out-of-formulary,non-formulary")
+    # B: 100002 640, 200002 150; C: 200003 270 (KR 200 + Rajkot 70); share of the listed 1060
+    assert [(r["material"], r["formulary_status"], r["cost"]) for r in two["data"]] == [
+        ("100002", "out-of-formulary", 640.0), ("200003", "non-formulary", 270.0),
+        ("200002", "out-of-formulary", 150.0)]
+    assert two["data"][0]["share_pct"] == pytest.approx(640 / 1060 * 100, abs=1e-4)
+    every = table(client, "/formulary/items", Month=AUG, Status="ALL")
+    assert sum(r["cost"] for r in every["data"]) == 2810.0
+    assert {r["formulary_status_label"] for r in every["data"]} == {"Formulary", "Out of formulary", "Non-formulary"}
+    # Group= still works, and is the same list as its status
+    assert table(client, "/formulary/items", Month=AUG, Group="C")["data"] == \
+        table(client, "/formulary/items", Month=AUG, Status="non-formulary")["data"]
+    immuno = table(client, "/formulary/items", Month=AUG, Status="ALL", Mnc="mnc-immuno")
+    assert [r["material"] for r in immuno["data"]] == ["100001"]
+    r = client.get("/formulary/items", params={"Status": "formulary", "Group": "A"})
+    assert r.status_code == 400 and "not both" in r.json()["detail"]
+    r = client.get("/formulary/items", params={"Status": "formulary", "Doctor": "D1"})
+    assert r.status_code == 400 and "Doctor=" in r.json()["detail"]
+    doc = table(client, "/formulary/items", Plant="HC05", Month=AUG, Doctor="D1", Status="ALL")
+    assert [(x["material"], x["formulary_status"]) for x in doc["data"]] == [
+        ("200003", "non-formulary"), ("100002", "out-of-formulary")]
+
+
+def test_meta_lists_the_v8_filters(client, data):
+    write_regions(data / "reference")
+    write_mnc(data / "formulary")
+    m = table(client, "/formulary/meta")
+    assert {u["plant"]: u["region"] for u in m["units"]} == {DR: "Karnataka", RAJKOT: "Not assigned",
+                                                              KR: "Karnataka"}
+    assert m["regions"] == [{"key": "Karnataka", "label": "Karnataka", "units": [KR, DR]},
+                            {"key": "Not assigned", "label": "Not assigned", "units": [RAJKOT]}]
+    # the fixture's drugs are A, B and C (the consumable's X is no drug status)
+    assert [s["key"] for s in m["statuses"]] == ["formulary", "non-formulary", "out-of-formulary"]
+    assert [s["key"] for s in m["consumption_segments"]] == ["onco", "non-onco", "consumables"]
+    assert [g["key"] for g in m["mnc_groups"]] == ["mnc-immuno", "indian-immuno", "mnc-other", "not-listed"]
+    assert m["mnc_measures"][2] == {"key": "immuno-all", "label": "Overall Immunotherapy",
+                                    "groups": ["mnc-immuno", "indian-immuno"], "to_confirm": False}
+    # the two readings of "Overall MNC Products" are flagged for the screen to say so
+    assert [x["key"] for x in m["mnc_measures"] if x["to_confirm"]] == ["mnc-incl-immuno", "mnc-excl-immuno"]
+    assert m["mnc_list"]["items"] == 2

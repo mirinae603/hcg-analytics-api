@@ -308,7 +308,8 @@ def test_vendor_and_brand_drills_keep_the_selections_cheapest(client, data):
     # p3 and p6 were the cheapest: nothing above it; p9's 0.01 is in the value only
     assert (d["headline"]["extra_paid_vs_cheapest"], d["headline"]["molecules_with_spread"]) == (0.0, 0)
     assert (d["headline"]["value"], d["headline"]["vendors"]) == (20150.01, 1)
-    assert any("vendor or brand is selected" in n and "usual cheapest" in n for n in d["notes"])
+    assert any("vendor, brand, formulary status or MNC group is selected" in n and "usual cheapest" in n
+               for n in d["notes"])
     # one SAP code: p2 + p4 = 97,000 for 7 vials at 5,000 -> 62,000
     assert prices(client, Month=AUG, Vendor="50990.0")["headline"]["extra_paid_vs_cheapest"] == 62000.0
     # the supplier's name, spacing and case aside, takes both codes
@@ -370,8 +371,11 @@ def test_type_and_payer_do_not_apply_and_say_so(client, data):
     for path in ("/spend/prices/overview", "/spend/generic/overview"):
         d = get(client, path, Month=AUG, Type="IP", Payer="CASH")
         assert d["scope"]["ignored"] == ["Type", "Payer"], path
-        assert any("no patient type or payer" in n for n in d["notes"]), path
+        assert [n["filter"] for n in d["scope"]["not_applied"]] == ["Type", "Payer"], path
+        assert ("Purchases are not linked to a patient, so the Patient type and Payer filters do not apply here."
+                in d["notes"]), path
         assert "ignored" not in get(client, path, Month=AUG, Type="ALL")["scope"], path
+        assert client.get(path, params={"Month": AUG, "Type": "XX"}).status_code == 400, path
     assert prices(client, Month=AUG, Payer="GOV")["headline"]["extra_paid_vs_cheapest"] == 192050.0
 
 
@@ -857,3 +861,42 @@ def test_real_kr_against_its_own_cheapest_and_the_networks(client, report):
     assert (h["molecules"], h["extra_paid_vs_cheapest"]) == (698, 6676595.12)
     assert h["extra_paid_vs_network_cheapest"] == next(x["extra_paid"] for x in d["by_hospital"] if x["selected"])
     assert h["extra_paid_vs_network_cheapest"] >= h["extra_paid_vs_cheapest"]
+
+
+# ---------- v8: status and MNC narrow the purchases, the usual cheapest stays the selection's ----------
+
+@pytest.fixture()
+def tags(data, monkeypatch):
+    monkeypatch.setattr(settings, "FORMULARY_DATA_DIR", str(data / "formulary"))
+    (data / "formulary").mkdir()
+    pd.DataFrame({"material": ["101001"], "mnc_group": ["mnc-immuno"]}).to_parquet(
+        data / "formulary" / "mnc_items.parquet", index=False)
+    (data / "reference" / "plant_region.csv").write_text("plant,region,source,note\nHC05,Karnataka,test,\n")
+    PI.clear_caches()
+    return data
+
+
+def test_status_and_mnc_keep_the_selections_cheapest(client, tags):
+    # formulary in Aug's Item Master: 101001 (p1, p2, p8) and 201001 (p5), each set against the
+    # whole selection's usual cheapest (5,000 a vial, 1.50 a tablet): 1,30,000 + 60,000 + 50
+    f = prices(client, Month=AUG, Status="formulary")
+    assert f["headline"]["extra_paid_vs_cheapest"] == 190050.0
+    assert any("formulary status or MNC group is selected" in n for n in f["notes"])
+    m = prices(client, Month=AUG, Mnc="mnc-immuno")
+    assert m["headline"]["extra_paid_vs_cheapest"] == 190000.0
+    # July has no Item Master of its own: a status leaves it out, and says so
+    both = prices(client, Month=f"{JUL},{AUG}", Status="formulary")
+    assert any(n.startswith("Months without their own Item Master (Jul-26)") for n in both["notes"])
+    assert generic(client, Month=AUG, Status="out-of-formulary")["headline"]["value"] == 20000.0   # g3
+
+
+def test_region_units_and_years(client, tags):
+    k = prices(client, Month=AUG, Region="Karnataka")
+    # KR: p1 above p3's 5,000 a vial; its paracetamol p5 is its own cheapest
+    assert k["headline"]["extra_paid_vs_cheapest"] == 130000.0 and [h["plant"] for h in k["by_hospital"]] == [KR]
+    two = prices(client, Month=AUG, Plant="HC05,HC06")
+    assert two["headline"]["extra_paid_vs_network_cheapest"] is None
+    assert [h["selected"] for h in two["by_hospital"]] == [True, True]
+    assert prices(client, FY="2026-27")["scope"]["months"] == [JUL, AUG]
+    r = client.get("/spend/prices/overview", params={"FY": "2026-27", "Month": "2025-12"})
+    assert r.status_code == 400

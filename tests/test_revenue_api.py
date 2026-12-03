@@ -125,8 +125,10 @@ def test_headline_is_mrp_less_cost_as_a_ratio_of_sums(client, data):
     # rows 1-6: MRP 1000 + 200 + 300 + 100 + 400 + 50 = 2050; cost 600 + 150 + 200 + 0 + 100 + 40 = 1090;
     # margin 960 = 46.83% of MRP; qty 88; 15 lines, 2 of them with a blank cost (MRP 100 + 50)
     assert d["headline"] == block(2050, 1090, 46.83, 88, 15, 2, 150)
-    assert d["scope"] == {"plant": KR, "plant_name": d["scope"]["plant_name"], "his_name": "HCG KR, Bangalore",
-                          "months": [AUG], "type": "ALL", "segment": "ALL", "payer": "ALL"}
+    assert d["scope"] == {"plant": KR, "plants": [KR], "plant_name": d["scope"]["plant_name"],
+                          "his_name": "HCG KR, Bangalore", "regions": [], "months": [AUG], "fy": ["2026-27"],
+                          "type": "ALL", "segment": "ALL", "segments": [], "payer": "ALL", "payers": [],
+                          "statuses": [], "mnc": [], "not_applied": []}
     assert d["months_available"] == [JUN, JUL, AUG]                       # not the summary's May
     assert d["month_labels"] == {JUN: "Jun-26", JUL: "Jul-26", AUG: "Aug-26"}
     # previous published month, same scope: rows 9-11, MRP 960, cost 590 -> 370 = 38.54%
@@ -457,3 +459,63 @@ def test_real_aug_26_network_revenue_and_margin(client):
         assert sum(u["buckets"][i]["mrp"] for u in d["by_hospital"]) == pytest.approx(x["mrp"], abs=0.5), x["key"]
     m = get(client, "/revenue/materials", Month=AUG, page_size=1)
     assert m["sums"]["mrp"] == pytest.approx(h["mrp"], abs=0.05) and m["sums"]["lines"] == h["lines"]
+
+
+# ---------- v8: units with sales, several units, regions, lists, status and MNC ----------
+
+def test_meta_lists_only_the_units_with_sales(client, data):
+    from tests.test_formulary_api import write_regions
+    write_regions(data / "reference")
+    m = get(client, "/revenue/meta")
+    # dim_plant holds every SAP plant; only the three with sales lines are offered
+    assert [u["plant"] for u in m["units"]] == [DR, RAJKOT, KR]          # by HIS name
+    assert {u["plant"]: u["region"] for u in m["units"]} == {KR: "Karnataka", DR: "Karnataka",
+                                                              RAJKOT: "Not assigned"}
+    assert [r["key"] for r in m["regions"]] == ["Karnataka", "Not assigned"]
+    assert m["months"] == [JUN, JUL, AUG] and m["latest"] == AUG
+    assert [s["key"] for s in m["segments"]] == ["onco", "non-onco", "consumables"]
+    assert [s["key"] for s in m["statuses"]] == ["formulary", "non-formulary", "out-of-formulary", "not-in-master"]
+    assert m["payers"] == ["CASH", "CASH(TPA)", "GOV"] and m["mnc_groups"] == []
+
+
+def test_v8_filters_cut_the_overview(client, data):
+    from tests.test_formulary_api import write_regions
+    write_regions(data / "reference")
+    two = overview(client, Plant="HC05,HC06", Month=AUG)
+    assert two["headline"]["mrp"] == 5050.0                               # KR 2050 + DR 3000
+    assert [(u["plant"], u["selected"]) for u in two["by_hospital"]] == [(DR, True), (KR, True), (RAJKOT, False)]
+    assert two["scope"]["plants"] == [KR, DR] and two["scope"]["plant_name"] == "2 hospitals"
+    karnataka = overview(client, Region="Karnataka", Month=AUG)
+    assert karnataka["headline"] == two["headline"]
+    assert [u["plant"] for u in karnataka["by_hospital"]] == [DR, KR]
+    # onco 1000 + 200 + 50 + 3000, consumables 400
+    assert overview(client, Month=AUG, Segment="onco,consumables")["headline"]["mrp"] == 4650.0
+    # GOV rows 1 and 6, CASH(TPA) row 4
+    p = overview(client, Month=AUG, Payer="GOV,CASH(TPA)")
+    assert p["headline"]["mrp"] == 1150.0 and p["scope"]["payer"] == "CASH(TPA),GOV"      # canonical order
+    assert overview(client, FY="2026-27")["scope"]["months"] == [JUN, JUL, AUG]
+
+
+def test_a_status_shows_its_buckets_only(client, data):
+    d = overview(client, Month=AUG, Status="out-of-formulary,non-formulary")
+    # B row 2 (200), C rows 4 (100) and 8 (0)
+    assert d["headline"]["mrp"] == 300.0
+    assert [b["key"] for b in d["by_bucket"]] == ["out_of_formulary", "non_formulary"]
+    assert all([b["key"] for b in u["buckets"]] == ["out_of_formulary", "non_formulary"] for u in d["by_hospital"])
+    assert any("consumables have no formulary status" in n for n in d["notes"])
+    nim = overview(client, Month=AUG, Status="not-in-master")
+    assert (nim["headline"]["mrp"], [b["key"] for b in nim["by_bucket"]]) == (50.0, ["not_in_master"])
+
+
+def test_mnc_filter_and_columns(client, data):
+    plain = get(client, "/revenue/materials", Month=AUG)
+    assert "mnc_group" not in plain["data"][0]
+    folder = data / "formulary"
+    pd.DataFrame({"material": ["100001", "300001"], "mnc_group": ["mnc-immuno", "mnc-other"]}).to_parquet(
+        folder / "mnc_items.parquet", index=False)
+    assert overview(client, Month=AUG, Mnc="mnc-immuno")["headline"]["mrp"] == 4000.0      # rows 1 and 7
+    rows = {r["material"]: r for r in get(client, "/revenue/materials", Month=AUG)["data"]}
+    assert (rows["100001"]["mnc_label"], rows["300001"]["mnc_group"], rows["100002"]["mnc_group"]) == \
+        ("MNC immunotherapy", "mnc-other", "not-listed")
+    facets = get(client, "/revenue/materials", Month=AUG, facets=1)["facets"]
+    assert any(f["field"] == "mnc_label" for f in facets)

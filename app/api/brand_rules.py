@@ -145,9 +145,12 @@ def _alternative(info: pd.DataFrame, rule: dict) -> pd.DataFrame:
     return pd.DataFrame({"material": info["material"], "alternative": info.apply(one, axis=1)})
 
 
-def _scope(Plant, Month, Type, Segment, Category) -> F.Scope:
+def _scope(Plant, Month, Type, Segment, Category, *, Region=None, FY=None, Status=None, Mnc=None) -> tuple:
+    """(scope, not applied): the rules set their own payers and classes, so Payer is not taken,
+    and Status and Mnc are validated and reported as not applied (formulary.WHY_*_RULES)."""
     _rules()                                         # 503 before anything else when not built
-    return F._scope(Plant, Month, Type, Segment, Category, None)
+    sc = F._scope(Plant, Month, Type, Segment, Category, None, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
+    return F._not_applying(sc, Status=F.WHY_STATUS_RULES, Mnc=F.WHY_MNC_RULES)
 
 
 def _rule_meta(r: dict) -> dict:
@@ -160,14 +163,16 @@ def _rule_meta(r: dict) -> dict:
 # ── Overview ──────────────────────────────────────────────────────────────────
 @router.get("/formulary/rules/overview")
 def rules_overview(Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
-                   Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Category)
+                   Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
+                   Region: str = Query(None), FY: str = Query(None), Status: str = Query(None),
+                   Mnc: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
     rule = _rule_arg(Measure, _rules())
-    return _overview_cached(sc, rule["measure"], _version())
+    return _overview_cached(sc, na, rule["measure"], _version())
 
 
 @F._cache
-def _overview_cached(sc: F.Scope, measure: str, version: tuple) -> dict:
+def _overview_cached(sc: F.Scope, na: tuple, measure: str, version: tuple) -> dict:
     rules = _rules()
     rule = next(r for r in rules if r["measure"] == measure)
     s = F._table("formulary_summary")
@@ -217,7 +222,7 @@ def _overview_cached(sc: F.Scope, measure: str, version: tuple) -> dict:
                             "his_name": hh["his_name"], "cost": F._money(r["cost"]), "lines": int(r["lines"]),
                             "share_pct": F._share(r["cost"], tot_h.get(p, 0.0)),
                             "drug_spend": F._money(tot_h.get(p, 0.0)), "rank": None,
-                            "selected": p == sc.plant})
+                            "selected": p in (sc.plants or ())})
     by_hospital.sort(key=lambda x: (-x["cost"], x["his_name"] or ""))
     for i, x in enumerate(by_hospital):
         x["rank"] = i + 1
@@ -225,10 +230,13 @@ def _overview_cached(sc: F.Scope, measure: str, version: tuple) -> dict:
     notes = [NOTE_SHARE, NOTE_OVERLAP, NOTE_ALT, _note_p1()]
     if len(sc.months) > 1:
         notes.append(F.NOTE_MONTHS)
-    return {"scope": {"plant": sc.plant or "ALL",
-                      "plant_name": names.get(sc.plant, sc.plant) if sc.plant else "All Hospitals",
-                      "his_name": F._his_name(sc.plant) if sc.plant else None, "months": list(sc.months),
-                      "type": sc.ptype or "ALL", "segment": sc.segment or "ALL"},
+    if sc.plants:
+        notes.append(F.NOTE_RANKING)
+    notes += [n.why for n in na]
+    echo = F.filter_echo(sc)
+    return {"scope": {**F.unit_echo(sc.plants, names), "months": list(sc.months), "fy": echo["fy"],
+                      "regions": echo["regions"], "type": sc.ptype or "ALL", "segment": sc.segment or "ALL",
+                      "not_applied": F.not_applied_echo(na)},
             "drug_spend": {"total": F._money(total), "onco": F._money(seg_total["onco"]),
                            "non_onco": F._money(seg_total["non-onco"])},
             "measures": measures, "selected": measure, "trend": trend, "by_hospital": by_hospital,
@@ -269,12 +277,13 @@ def _finish_items(r: pd.DataFrame, rule: dict, version: tuple) -> pd.DataFrame:
 @router.get("/formulary/rules/items")
 def rules_items(request: Request, Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                 Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
-                Doctor: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Category)
+                Doctor: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                Status: str = Query(None), Mnc: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
     doctor = F._str(Doctor)
     rule = _rule_arg(Measure, _rules(), need_doctor=bool(doctor))
     chips = (_measure_chip(rule), *([tq.chip("Doctor", "Doctor", doctor)] if doctor else []))
-    return F._page(request, _items_cached(sc, rule["measure"], doctor, _version()), sum_cols=SUMS,
+    return F.paged(request, _items_cached(sc, rule["measure"], doctor, _version()), sum_cols=SUMS, na=na,
                    facets=ITEM_FACETS, scope=F.scope_chips(sc, *chips))
 
 
@@ -306,12 +315,13 @@ DOCTOR_COLUMNS = ["doctor_id", "doctor_name", "plant", "hospital_name", "brands"
 @router.get("/formulary/rules/doctors")
 def rules_doctors(request: Request, Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                   Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
-                  Material: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Category)
+                  Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                  Status: str = Query(None), Mnc: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
     rule = _rule_arg(Measure, _rules(), need_doctor=True)
     material = F._code(Material)
     chips = (_measure_chip(rule), *([tq.chip("Material", "Item", material)] if material else []))
-    return F._page(request, _doctors_cached(sc, rule["measure"], material, _version()), sum_cols=SUMS,
+    return F.paged(request, _doctors_cached(sc, rule["measure"], material, _version()), sum_cols=SUMS, na=na,
                    scope=F.scope_chips(sc, *chips))
 
 
@@ -357,7 +367,7 @@ def _verdict(cls: str, payer: str, rules: list) -> str:
 @router.get("/formulary/rules/book")
 def rules_book(request: Request, Month: str = Query(None), Segment: str = Query(None),
                Category: str = Query(None), Letter: str = Query(None)):
-    sc = _scope(None, Month, None, Segment, Category)
+    sc, _ = _scope(None, Month, None, Segment, Category)
     letter = F._str(Letter)
     letter = letter.upper() if letter else None
     # The book is one month's (the latest of Month=), for every hospital.

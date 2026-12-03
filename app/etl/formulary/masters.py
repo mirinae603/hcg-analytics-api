@@ -31,30 +31,27 @@ class ItemMaster:
 
 
 def load_item_master(path) -> ItemMaster:
-    """Sheet1, header on row 1: Material, Material Description, Minor Group, Manufacturer,
-    'Formulary' or 'Formulary flagging', Category, Material type. Codes are Excel floats."""
+    """Sheet1, header on row 1: Material (or 'Material code', HCG's header from the June-26
+    re-issue), Material Description, Minor Group, Manufacturer, 'Formulary' or 'Formulary
+    flagging', Category, Material type. Codes are Excel floats. Every column is looked up by
+    name, so extra columns (the re-issue's empty 'MNC') are ignored."""
     path = Path(path)
     with X.Workbook(path) as wb:
         sheet = C.ITEM_MASTER_SHEET if C.ITEM_MASTER_SHEET in wb.sheet_names else wb.sheet_names[0]
         rows = wb.rows(sheet)
-        _, hdr = X.find_header(rows, ["MATERIAL", "CATEGORY"])
+        _, hdr = X.find_header(rows, [C.ITEM_MASTER_CODE_HEADERS, "CATEGORY"])
         if hdr is None:
-            raise BuildError(f"{path.name}: no header row with Material and Category")
+            raise BuildError(f"{path.name}: no header row with Material (or Material code) "
+                             f"and Category")
         flag_cols = [i for i, h in enumerate(hdr) if h.startswith("FORMULARY")]
         if not flag_cols:
             raise BuildError(f"{path.name}: no column whose header starts with 'Formulary'")
         i_flag = flag_cols[0]
 
-        def col(*names):
-            for n in names:
-                if n in hdr:
-                    return hdr.index(n)
-            return None
-
-        i_code, i_cat = hdr.index("MATERIAL"), hdr.index("CATEGORY")
-        i_desc = col("MATERIAL DESCRIPTION")
-        i_group = col("MINOR GROUP")
-        i_mfr = col("MANUFACTURER")
+        i_code, i_cat = X.first_index(hdr, C.ITEM_MASTER_CODE_HEADERS), hdr.index("CATEGORY")
+        i_desc = X.first_index(hdr, ("MATERIAL DESCRIPTION",))
+        i_group = X.first_index(hdr, ("MINOR GROUP",))
+        i_mfr = X.first_index(hdr, ("MANUFACTURER",))
         m = ItemMaster(path=path, flag_column=hdr[i_flag])
 
         def get(r, i):

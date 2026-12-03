@@ -1,0 +1,22 @@
+{
+ "built_at": "2026-12-01T19:32:18+00:00",
+ "generator": "app.etl.formulary.mnc",
+ "source_file": "LIST OF MNC AND IMMUNOTHERAPHY PRODUCTS.xlsx",
+ "sheet": "Sheet1",
+ "header_row": 1,
+ "rows_read": 4155,
+ "blank_codes": 0,
+ "duplicates_same_group": 0,
+ "items": 4155,
+ "by_group": {
+  "mnc-immuno": 44,
+  "indian-immuno": 137,
+  "mnc-other": 3974
+ },
+ "by_series": {
+  "1": 388,
+  "2": 1901,
+  "3": 1866
+ },
+ "warnings": []
+}

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 
 from app.api import kpi_generic, sales_forecast_kpi, replenishment_and_aging_risk
 from app.api import dashboard_summary, legacy_kpi, authenticate, chat, formulary, spend, brand_rules, consumables
-from app.api import purchase_insights, revenue, exports, executive, voice_live_ws
+from app.api import purchase_insights, revenue, exports, executive, voice_live_ws, formulary_consumption
 from app.ai import router as ai_router
 from app.core.deps import get_current_user
 
@@ -24,6 +24,8 @@ api_router.include_router(replenishment_and_aging_risk.router, dependencies=_log
 api_router.include_router(dashboard_summary.router, dependencies=_login, tags=["Dashboard Summary"])
 # Formulary compliance (HIS pharmacy sales; GET /formulary/validation is admin only)
 api_router.include_router(formulary.router, dependencies=_login, tags=["Formulary Compliance"])
+# Its consumption and MNC products tabs (sales by formulary status and HCG's MNC list)
+api_router.include_router(formulary_consumption.router, dependencies=_login, tags=["Formulary Compliance"])
 # HCG's brand rules per payer (Task 4): /formulary/rules/*
 api_router.include_router(brand_rules.router, dependencies=_login, tags=["Brand Rules"])
 # Spend analysis: Attis brands for scheme patients (GET /spend/validation is admin only)

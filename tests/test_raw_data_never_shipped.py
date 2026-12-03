@@ -59,6 +59,12 @@ MUST_SHIP = [
     "app/data/purchase/purchase_prices.parquet",
     "app/data/purchase/purchase_generic.parquet",
     "app/data/purchase/purchase_validation.json",
+    # HCG's MNC list (codes only) and the region and MNC-group reference files: /formulary/mnc
+    # answers 503 without the first two, and every unit is Not assigned without plant_region.csv
+    "app/data/formulary/mnc_items.parquet",
+    "app/data/formulary/mnc_validation.json",
+    "app/data/reference/plant_region.csv",
+    "app/data/reference/mnc_groups.csv",
     "app/data/reference/purchase_scope_exclusions.csv",
     "app/data/reference/oof_email_figures.csv",
     "app/data/reference/originator_manufacturers.csv",

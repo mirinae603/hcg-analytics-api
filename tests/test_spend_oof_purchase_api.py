@@ -174,8 +174,10 @@ def test_type_and_payer_are_accepted_and_not_applied(client, data):
     plain = oof(client, Plant=KR, Month=AUG)
     d = oof(client, Plant=KR, Month=AUG, Type="IP", Payer="CASH(TPA)")
     assert d["headline"] == plain["headline"]
-    assert d["scope"]["not_applied"] == ["Type", "Payer"] and "type" not in d["scope"]
-    assert any("Type and Payer filters do not apply" in n for n in d["notes"])
+    assert [n["filter"] for n in d["scope"]["not_applied"]] == ["Type", "Payer"] and "type" not in d["scope"]
+    assert all("not linked to a patient" in n["why"] for n in d["scope"]["not_applied"])
+    assert ("Purchases are not linked to a patient, so the Patient type and Payer filters do not apply here."
+            in d["notes"])
     assert plain["scope"]["not_applied"] == []
     assert not any("do not apply" in n or "does not apply" in n for n in plain["notes"])
     for params in ({"Type": "XX"}, {"Payer": "NOBODY"}, {"Segment": "bones"}):
@@ -626,3 +628,35 @@ def test_real_kr_cash_and_out_of_formulary_line(client, real):
         pytest.skip("spend tables not built")
     assert (w["cash"]["margin_loss"], w["oof"]["margin_loss"]) == (KR_AUG_CASH_LOSS, KR_AUG_LOSS)
     assert w["total"]["margin_loss"] == pytest.approx(KR_AUG_CASH_LOSS + KR_AUG_LOSS, abs=0.005)
+
+
+# ---------- v8: the formulary status of a purchase, regions, units ----------
+
+def test_status_applies_literally_on_out_of_formulary_purchases(client, data):
+    plain = oof(client, Plant=KR, Month=AUG)
+    same = oof(client, Plant=KR, Month=AUG, Status="out-of-formulary,formulary")
+    assert same["headline"] == plain["headline"] and same["hcg"] == plain["hcg"]
+    none = oof(client, Plant=KR, Month=AUG, Status="formulary")
+    assert none["headline"]["purchase_value"] == 0.0 and none["hcg"] is None
+    assert any("out-of-formulary purchases only" in n for n in none["notes"])
+
+
+def test_regions_and_units_on_purchases(client, data):
+    (data / "reference" / "plant_region.csv").write_text("plant,region,source,note\nHC06,Karnataka,test,\n")
+    dr = oof(client, Month=AUG, Region="Karnataka")
+    assert dr["headline"] == oof(client, Month=AUG, Plant=DR)["headline"]
+    assert [x["plant"] for x in dr["by_hospital"]] == [DR]
+    two = oof(client, Month=AUG, Plant="HC05,HC06")
+    assert margins(two["headline"]) == margins(oof(client, Month=AUG)["headline"])
+    assert two["headline"]["hcg_figure"] == 1220.0               # HCG's KR 2820 + DR -1600, not its HC13
+    assert sorted(x["plant"] for x in two["by_hospital"] if x["selected"]) == [KR, DR]
+
+
+def test_meta_sections_include_purchases_only_units(client, data):
+    from tests.test_purchase_insights_api import BRANDS as PRICE_BRANDS, PRICE_ROWS, VENDORS as PRICE_VENDORS
+    from tests.test_purchase_insights_api import write_prices
+    write_prices(data / "purchase", PRICE_ROWS + [(AUG, "HN04", "201001", "50790", "ok", 10, 20.0)],
+                 PRICE_BRANDS, PRICE_VENDORS)
+    units = {u["plant"]: u["sections"] for u in get(client, "/spend/meta")["units"]}
+    assert units["HN04"] == ["prices"]
+    assert units[KR] == ["scheme", "cash", "attis", "oof", "prices"]

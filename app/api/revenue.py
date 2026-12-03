@@ -5,12 +5,18 @@ from the same monthly HIS sales lines as the formulary tables: every category (c
 too), one row per month x unit x patient type x payer x item, with no patient, bill or doctor
 column.
 
+    GET /revenue/meta        -> months, and the filters' options: the units that have sales (with
+                                their region), regions, segments, payers, statuses, MNC groups
     GET /revenue/overview    -> headline and the previous month beside it, IP / OP, HCG's
                                 formulary buckets, onco / non-onco / consumables, the unit
                                 ranking (each unit with its own buckets, IP and OP beside
                                 them) and the monthly trend
     GET /revenue/materials   -> {data,total,sums} one row per item and bucket (facets=1 adds
                                 {facets,scope}); the Export CSV pages through it
+
+Filters (all applied on both endpoints): Plant (a comma list of units), Region, FY / Month, Type,
+Segment and Payer (comma lists), Status (formulary status: drugs only, so a status leaves the
+consumables out) and Mnc (HCG's MNC list).
 
 HCG's sheet method: revenue = total MRP, margin = MRP − cost, margin % = margin ÷ MRP. Every
 % is a ratio of SUMS taken after filtering — never an average of percentages across units or
@@ -34,7 +40,9 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api import formulary as F
+from app.api import item_tags
 from app.core import data_access as da
+from app.core import regions
 from app.core import table_query as tq
 
 router = APIRouter()
@@ -45,9 +53,9 @@ NOT_BUILT = ("Sales by item have not been built yet — run python -m app.etl.fo
 
 ONCO, NON_ONCO, CONSUMABLES = F.ONCO, F.NON_ONCO, F.CONSUMABLES
 # Segment keys: the formulary page's two drug segments, plus consumables, which revenue counts.
-SEGMENTS = {"onco": ONCO, "non-onco": NON_ONCO, "consumables": CONSUMABLES}
-SEGMENT_LABELS = {**F.SEGMENT_LABELS, "consumables": "Consumables"}
-_SEGMENT_IN = {**F._SEGMENT_IN, "CONSUMABLES": "consumables", "CONSUMABLE": "consumables"}
+SEGMENTS = F.SALES_SEGMENTS
+SEGMENT_LABELS = F.SALES_SEGMENT_LABELS
+_SEGMENT_IN = F._SALES_SEGMENT_IN
 TYPE_LABELS = {"IP": "Inpatient (IP)", "OP": "Outpatient (OP)"}
 
 # HCG's revenue buckets, in the order HCG's sheet lists them. Not in Item Master is a drug code
@@ -58,6 +66,8 @@ BUCKETS = {"formulary": "Formulary", "out_of_formulary": "Out of formulary",
 BUCKET_OF_GROUP = {"A": "formulary", "B": "out_of_formulary", "C": "non_formulary",
                    "X": "not_in_master"}
 SHOWN_WHEN_NONZERO = ("not_in_master",)
+# The bucket of each formulary status (item_tags.STATUSES): a status picked shows its bucket only.
+BUCKET_OF_STATUS = {item_tags.STATUS_OF_GROUP[g]: b for g, b in BUCKET_OF_GROUP.items()}
 
 # Summed per block; margin and margin % are derived from the sums, never summed themselves.
 MEASURES = ["mrp", "cost", "qty", "lines", "cost_missing_lines", "mrp_cost_missing"]
@@ -71,8 +81,9 @@ NOTE_GST = ("MRP and cost are the HIS file's TOTALMRP and TOTALCOSTPRICE as they
 NOTE_BUCKETS = ("Formulary, Out of formulary and Non-formulary follow each month's own Item Master; "
                 "consumables are a bucket of their own, whatever their class.")
 NOTE_NOT_IN_MASTER = "Not in Item Master: drugs the month's Item Master does not list."
-NOTE_VIEWS = ("The trend ignores the Month filter and the unit ranking ignores the hospital selector; "
-              "every other filter applies to both.")
+NOTE_VIEWS = ("The trend ignores the Month and Year filters, and the unit ranking shows every unit of the "
+              "regions picked whatever the Unit filter (the units picked are marked); every other filter applies "
+              "to both.")
 NOTE_BLANK_COST = ("{lines:,} {noun} in this selection {verb} a blank cost price in the HIS file, with "
                    "MRP ₹{mrp:,.2f}. They count as cost 0, as HCG's sheet does, so that MRP shows in "
                    "full as margin.")
@@ -119,37 +130,50 @@ def bucket_of(df: pd.DataFrame) -> pd.Series:
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
 class Scope(NamedTuple):
-    plant: Optional[str]          # SAP plant code; None => all hospitals
-    months: tuple                 # periods 'YYYY-MM'
-    ptype: Optional[str]          # 'IP' / 'OP'; None => both
-    segment: Optional[str]        # 'onco' / 'non-onco' / 'consumables'; None => all
-    payer: Optional[str]          # 'CASH' / 'CASH(TPA)' / 'GOV'; None => all
+    plants: Optional[tuple]           # SAP plant codes; None => all hospitals
+    months: tuple                     # periods 'YYYY-MM'
+    ptype: Optional[str]              # 'IP' / 'OP'; None => both
+    segments: Optional[tuple]         # 'onco' / 'non-onco' / 'consumables'; None => all
+    payers: Optional[tuple]           # 'CASH' / 'CASH(TPA)' / 'GOV'; None => all
+    regions: Optional[tuple] = None   # regions.py labels; None => every region
+    statuses: Optional[tuple] = None  # item_tags.STATUSES keys; None => no status filter
+    mnc: Optional[tuple] = None       # item_tags.MNC_FILTER keys; None => no MNC filter
 
 
-def _scope(Plant, Month, Type, Segment, Payer) -> Scope:
+def _scope(Plant, Month, Type, Segment, Payer, *, Region=None, FY=None, Status=None, Mnc=None) -> Scope:
     periods = sales_periods()               # 503 first: nothing below means anything without data
     return Scope(
-        plant=F._plant_arg(Plant),
-        months=F._months_arg(Month, periods, "sales"),
-        ptype=F._choice(Type, {t: t for t in F.TYPES}, "Type"),
-        segment=F._choice(Segment, _SEGMENT_IN, "Segment"),
-        payer=F._choice(Payer, {p: p for p in F.PAYERS}, "Payer"),
+        plants=F._plants_arg(Plant),
+        months=F._months_arg(Month, periods, "sales", fys=F._fys_arg(FY, periods, "sales")),
+        ptype=F._type_arg(Type),
+        segments=F._sales_segments_arg(Segment),
+        payers=F._payers_arg(Payer),
+        regions=F._regions_arg(Region),
+        statuses=F._statuses_arg(Status),
+        mnc=F._mnc_arg(Mnc),
     )
 
 
 def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True) -> pd.DataFrame:
-    """Rows of `df` in scope. The flags drop one filter for the views that ignore it."""
+    """Rows of `df` in scope. The flags drop one filter for the views that ignore it (plant=False
+    drops the Unit filter only: the ranking keeps to the regions picked)."""
     m = pd.Series(True, index=df.index)
-    if plant and sc.plant:
-        m &= df["plant"].astype(str) == sc.plant
+    if plant and sc.plants:
+        m &= df["plant"].astype(str).isin(sc.plants)
+    if sc.regions:
+        m &= regions.regions_of(df["plant"]).isin(sc.regions)
     if months:
         m &= df["period"].astype(str).isin(sc.months)
     if sc.ptype:
         m &= df["patient_type"].astype(str) == sc.ptype
-    if sc.segment:
-        m &= df["category"].astype(str) == SEGMENTS[sc.segment]
-    if sc.payer:
-        m &= df["payer_bucket"].astype(str) == sc.payer
+    if sc.segments:
+        m &= df["category"].astype(str).isin([SEGMENTS[k] for k in sc.segments])
+    if sc.payers:
+        m &= df["payer_bucket"].astype(str).isin(sc.payers)
+    if sc.statuses:
+        m &= item_tags.status_mask(df, sc.statuses)
+    if sc.mnc:
+        m &= item_tags.mnc_mask(df, sc.mnc)
     return df[m]
 
 
@@ -197,9 +221,12 @@ def _split(sums: dict, key, ip_op: dict) -> dict:
             "ip": block(ip_op.get(at + ("IP",), ZERO)), "op": block(ip_op.get(at + ("OP",), ZERO))}
 
 
-def _shown_buckets(sums: dict) -> list:
+def _shown_buckets(sums: dict, statuses: Optional[tuple] = None) -> list:
     """C1's bucket keys in HCG's order, from `sums` per bucket: Not in Item Master only when the
-    rows hold some of it."""
+    rows hold some of it. With formulary statuses picked, their buckets only (consumables have
+    no status)."""
+    if statuses:
+        return [k for k in BUCKETS if k in {BUCKET_OF_STATUS[s] for s in statuses}]
     return [k for k in BUCKETS if k not in SHOWN_WHEN_NONZERO or sums.get(k, ZERO)["lines"]]
 
 
@@ -212,10 +239,36 @@ def _buckets(sums: dict, ip_op: dict, whole, keys: list, unit: Optional[str] = N
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
+@router.get("/revenue/meta")
+def revenue_meta():
+    sales_periods()                         # 503 first, as on every endpoint
+    return _meta_cached(version())
+
+
+@F._cache
+def _meta_cached(ver: tuple) -> dict:
+    """The page's filter options. Units are those with sales (sales_items), never the whole
+    plant list: a unit without sales would show an all-zero page."""
+    si = sales_items()
+    periods = sales_periods()
+    plants = si["plant"].astype(str)
+    return {"months": periods, "latest": periods[-1] if periods else None,
+            "month_labels": {p: F._month_label(p) for p in periods},
+            "units": F.unit_options(plants, F._sap_names()),
+            "regions": regions.region_options(plants.unique()),
+            "types": list(F.TYPES),
+            "segments": [{"key": k, "label": v} for k, v in SEGMENT_LABELS.items()],
+            "payers": list(F.PAYERS),
+            "statuses": item_tags.status_options(si),
+            "mnc_groups": item_tags.mnc_options(),
+            "built_at": F._built_at()}
+
+
 @router.get("/revenue/overview")
 def revenue_overview(Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
-                     Segment: str = Query(None), Payer: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Payer)
+                     Segment: str = Query(None), Payer: str = Query(None), Region: str = Query(None),
+                     FY: str = Query(None), Status: str = Query(None), Mnc: str = Query(None)):
+    sc = _scope(Plant, Month, Type, Segment, Payer, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
     return _overview_cached(sc, version())
 
 
@@ -242,15 +295,17 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
 
     bk = cut.assign(_bucket=bucket_of(cut))
     bs, bt = _sums(bk, ["_bucket"]), _sums(bk, ["_bucket", "patient_type"])
-    by_bucket = _buckets(bs, bt, whole, _shown_buckets(bs))
+    by_bucket = _buckets(bs, bt, whole, _shown_buckets(bs, sc.statuses))
 
     cs = _sums(cut, ["category"])
     by_category = [{"key": k, "label": SEGMENT_LABELS[k], **block(cs.get(c, ZERO)),
                     "share_pct": _pct(cs.get(c, ZERO)["mrp"], whole)} for k, c in SEGMENTS.items()]
 
-    # Every unit with sales in the selected months, each on the other filters (zero where the
-    # filters leave it nothing). Ranked by MRP; a unit with no MRP has no rank and goes last.
+    # Every unit with sales in the selected months and regions, each on the other filters (zero
+    # where the filters leave it nothing). Ranked by MRP; a unit with no MRP has no rank and goes last.
     units = sorted(si.loc[si["period"].astype(str).isin(sc.months), "plant"].astype(str).unique())
+    if sc.regions:
+        units = [p for p in units if regions.region_of(p) in sc.regions]
     every_unit = _cut(si, sc, plant=False)
     us, ut = _sums(every_unit, ["plant"]), _sums(every_unit, ["plant", "patient_type"])
     # Each unit's buckets, on the same rows as its figures, so they add up to them (HCG's unit x
@@ -258,7 +313,7 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
     # some, so a unit x bucket table lines up.
     eb = every_unit.assign(_bucket=bucket_of(every_unit))
     ub, ubt = _sums(eb, ["plant", "_bucket"]), _sums(eb, ["plant", "_bucket", "patient_type"])
-    unit_buckets = _shown_buckets(_sums(eb, ["_bucket"]))
+    unit_buckets = _shown_buckets(_sums(eb, ["_bucket"]), sc.statuses)
     network = sum(float(us.get(p, ZERO)["mrp"]) for p in units)
     by_hospital = []
     for p in units:
@@ -266,7 +321,7 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
         by_hospital.append({"plant": p, "name": names.get(p, hh["his_name"] or p),
                             "his_code": hh["his_code"], "his_name": hh["his_name"] or F._his_name(p),
                             **_split(us, p, ut), "share_pct": _pct(us.get(p, ZERO)["mrp"], network),
-                            "rank": None, "selected": p == sc.plant,
+                            "rank": None, "selected": p in (sc.plants or ()),
                             "buckets": _buckets(ub, ubt, us.get(p, ZERO)["mrp"], unit_buckets, unit=p)})
     by_hospital.sort(key=lambda x: (-x["mrp"], x["his_name"] or x["plant"]))
     for i, x in enumerate(b for b in by_hospital if b["mrp"] > 0):
@@ -277,6 +332,8 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
     trend = [{"period": p, "label": F._month_label(p), **_split(ts, p, tt)} for p in periods]
 
     notes = [NOTE_METHOD, NOTE_GST, NOTE_BUCKETS]
+    if sc.statuses:
+        notes.append(item_tags.NOTE_STATUS_DRUGS_ONLY)
     if any(b["key"] == "not_in_master" for b in by_bucket):
         notes.append(NOTE_NOT_IN_MASTER)
     notes.append(NOTE_VIEWS)
@@ -288,14 +345,11 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
         notes.append(F.NOTE_MONTHS)
     if len(sc.months) == 1 and prev_period is None:
         notes.append(NOTE_NO_PREVIOUS.format(label=F._month_label(sc.months[0])))
-    if sc.plant and cut.empty:
-        notes.append(f"No pharmacy sales for {names.get(sc.plant, sc.plant)} in this selection.")
+    if sc.plants and cut.empty:
+        notes.append(f"No pharmacy sales for {F.unit_echo(sc.plants, names)['plant_name']} in this selection.")
 
     return {
-        "scope": {"plant": sc.plant or "ALL",
-                  "plant_name": names.get(sc.plant, sc.plant) if sc.plant else "All Hospitals",
-                  "his_name": F._his_name(sc.plant) if sc.plant else None, "months": list(sc.months),
-                  "type": sc.ptype or "ALL", "segment": sc.segment or "ALL", "payer": sc.payer or "ALL"},
+        "scope": scope_echo(sc, names),
         "months_available": periods,
         "month_labels": {p: F._month_label(p) for p in periods},
         "headline": head,
@@ -311,20 +365,37 @@ def _overview_cached(sc: Scope, ver: tuple) -> dict:
     }
 
 
+def scope_echo(sc: Scope, names: dict) -> dict:
+    """The filters as applied: plant / type / segment / payer as strings ('ALL' when not set,
+    lists comma-joined), and each list as a list ([] = no filter)."""
+    return {**F.unit_echo(sc.plants, names), "regions": list(sc.regions or ()), "months": list(sc.months),
+            "fy": sorted({F._fy(m) for m in sc.months}), "type": sc.ptype or "ALL",
+            "segment": F.LIST_SEP.join(sc.segments) if sc.segments else "ALL", "segments": list(sc.segments or ()),
+            "payer": F.LIST_SEP.join(sc.payers) if sc.payers else "ALL", "payers": list(sc.payers or ()),
+            "statuses": list(sc.statuses or ()), "mnc": list(sc.mnc or ()), "not_applied": []}
+
+
 def scope_chips(sc: Scope) -> tuple:
     """The page filters a list was aggregated over, as table scope chips."""
-    chips = [tq.plant_chip(sc.plant), tq.months_chip(sc.months, sales_periods())]
+    chips = [tq.plants_chip(sc.plants), *F.list_chips(sc), tq.months_chip(sc.months, sales_periods())]
     if sc.ptype:
         chips.append(tq.chip("Type", "Patient type", sc.ptype))
-    if sc.segment:
-        chips.append(tq.chip("Segment", "Segment", sc.segment, SEGMENT_LABELS[sc.segment]))
-    if sc.payer:
-        chips.append(tq.chip("Payer", "Payer", sc.payer))
+    if sc.segments:
+        chips.append(tq.list_chip("Segment", "Segment", sc.segments, SEGMENT_LABELS))
+    if sc.payers:
+        chips.append(tq.list_chip("Payer", "Payer", sc.payers, {}))
+    if sc.statuses:
+        chips.append(tq.list_chip("Status", "Formulary status", sc.statuses, item_tags.STATUSES))
+    if sc.mnc:
+        chips.append(tq.list_chip("Mnc", "MNC list", sc.mnc, item_tags.MNC_FILTER))
     return tuple(chips)
 
 
 MATERIAL_FACETS = (tq.Facet("category", "Category"), tq.Facet("bucket_label", "Formulary bucket"),
                    tq.Facet("manufacturer", "Manufacturer"))
+# Once HCG's MNC list is built, each item carries its MNC group, and the list a filter on it.
+MNC_FACET = tq.Facet("mnc_label", "MNC list")
+MNC_COLUMNS = ["mnc_group", "mnc_label"]
 MATERIAL_SUMS = ["mrp", "cost", "margin", "qty", "lines", "cost_missing_lines"]
 MATERIAL_COLUMNS = ["material", "material_desc", "generic_name", "manufacturer", "category", "bucket",
                     "bucket_label", "mrp", "cost", "margin", "margin_pct", "qty", "lines", "hospitals",
@@ -333,11 +404,14 @@ MATERIAL_COLUMNS = ["material", "material_desc", "generic_name", "manufacturer",
 
 @router.get("/revenue/materials")
 def revenue_materials(request: Request, Plant: str = Query(None), Month: str = Query(None),
-                      Type: str = Query(None), Segment: str = Query(None), Payer: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Payer)
+                      Type: str = Query(None), Segment: str = Query(None), Payer: str = Query(None),
+                      Region: str = Query(None), FY: str = Query(None), Status: str = Query(None),
+                      Mnc: str = Query(None)):
+    sc = _scope(Plant, Month, Type, Segment, Payer, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
+    facets = MATERIAL_FACETS + ((MNC_FACET,) if item_tags.mnc_built() else ())
     return da.paginate(SALES_ITEMS, None, request.query_params, col_map={},
                        frame=_materials_cached(sc, version()), sum_cols=MATERIAL_SUMS,
-                       facets=MATERIAL_FACETS, scope=scope_chips(sc), max_page_size=tq.EXPORT_MAX_PAGE)
+                       facets=facets, scope=scope_chips(sc), max_page_size=tq.EXPORT_MAX_PAGE)
 
 
 @F._cache
@@ -360,4 +434,8 @@ def _materials_cached(sc: Scope, ver: tuple) -> pd.DataFrame:
         r[c] = r[c].astype(float).round(2) + 0.0
     r["qty"] = r["qty"].astype(float).round(3) + 0.0
     r = r.sort_values(["mrp", "material"], ascending=[False, True], kind="mergesort")
-    return r[MATERIAL_COLUMNS].reset_index(drop=True)
+    if not item_tags.mnc_built():
+        return r[MATERIAL_COLUMNS].reset_index(drop=True)
+    r["mnc_group"] = item_tags.mnc_of(r["material"])
+    r["mnc_label"] = r["mnc_group"].map(item_tags.MNC_FILTER)
+    return r[MATERIAL_COLUMNS + MNC_COLUMNS].reset_index(drop=True)

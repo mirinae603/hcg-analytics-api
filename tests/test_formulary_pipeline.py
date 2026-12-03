@@ -138,14 +138,18 @@ def write_sales(path: Path, lines, period="2026-08", hcg=True, ws_name="IP&OP Co
     wb.save(path)
 
 
-def write_master(path: Path, master=MASTER):
+def write_master(path: Path, master=MASTER, code_header="Material", extra_headers=()):
+    """HCG's Item Master. `code_header` is 'Material' (to May-26) or 'Material code' (the
+    June-26 re-issue); `extra_headers` are empty columns inserted before Category, like the
+    re-issue's empty 'MNC'."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
-    ws.append(["Material", "Material Description", "Minor Group", "Manufacturer",
-               "Formulary flagging", "Category", "Materialtype"])
+    ws.append([code_header, "Material Description", "Minor Group", "Manufacturer",
+               "Formulary flagging", *extra_headers, "Category", "Materialtype"])
     for code, (flag, cat) in master.items():
-        ws.append([float(code), f"MASTER DESC {code}", f"MINOR {code}", "ACME PHARMA", flag, cat,
+        ws.append([float(code), f"MASTER DESC {code}", f"MINOR {code}", "ACME PHARMA", flag,
+                   *(None for _ in extra_headers), cat,
                    "Onco" if str(code)[0] == "1" else "Non onco"])
     wb.save(path)
 
@@ -216,6 +220,20 @@ def test_build_publishes_the_four_tables_and_they_reconcile(env):
     assert t[C.DOCTOR_ITEM]["cost"].sum() == pytest.approx(bc["cost"].sum())
     assert set(t[C.DOCTOR_ITEM]["formulary_group"]) == {"B", "C"}
     assert rep["months"]["2026-08"]["published"]["cost_diff"] == 0
+
+
+def test_a_master_headed_material_code_builds_the_same_tables(env):
+    """HCG's June-26 re-issue: 'Material' became 'Material code' and an empty 'MNC' column
+    was added. The published tables do not move."""
+    run(env)
+    before = tables(env)
+    master = env["dash"] / "Item Master Sheet" / \
+        "Copy of Item master for formulary complience August -26_Updated.xlsx"
+    write_master(master, code_header="Material code", extra_headers=("MNC",))
+    run(env)
+    after = tables(env)
+    for name in C.TABLES:
+        pd.testing.assert_frame_equal(after[name], before[name], obj=name)
 
 
 def test_kr_formulary_split_and_compliance(env):

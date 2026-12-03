@@ -221,6 +221,25 @@ Otherwise the month would keep its published rows while its report said it waits
 and generic would be rebuilt on another month's master. Put the file back, or rebuild only the
 other months with `--months`.
 
+### HCG's MNC and immunotherapy list
+`python -m app.etl.formulary.mnc` reads HCG's `LIST OF MNC AND IMMUNOTHERAPHY PRODUCTS.xlsx`
+(received 31-10-2026) from anywhere under `master/<hash>/` (found by its name: keep one copy) and
+publishes `app/data/formulary/mnc_items.parquet` (material code -> MNC group, codes only) and
+`mnc_validation.json`. Its `Remarks` words map to the groups through
+`app/data/reference/mnc_groups.csv`; a remark the file does not list stops the build and is
+named (add a row there, with its source, rather than guessing). The step takes seconds; `--list`
+shows the file it would read. Re-run it only when HCG sends a new list: the one list is applied
+to every month. Until it has run, `/formulary/mnc` and any `Mnc=` filter answer 503 and the MNC
+filter is hidden. The Item Master's code column may be `Material` or `Material code` (HCG's
+header from the June-26 re-issue); its empty `MNC` column is ignored.
+
+### Regions
+`app/data/reference/plant_region.csv` maps each SAP plant to HCG's region (HCG's table of
+02-12-2026, by plant code, with HCG's spellings). Edit that file when HCG changes a region or
+adds a unit: keep its `source` and `note` columns filled. A unit missing from the file (HO02
+Ratlam today, HN04 on the purchase sections) shows under "Not assigned", never dropped, so the
+region totals add up to the all-units total. The API picks an edited file up without a restart.
+
 ### Sales aggregates and the split material codes
 The sales tables in `app/data/kpi/sales_*.parquet` come from `app/etl/ingest_sales.py`, which
 is not part of `run_etl` and streams ~1.2 GB of patient-level IP/OP billing files. Before
@@ -513,6 +532,16 @@ Chats written before the switch were on the old container disk and cannot be rec
 - `GET /inventory/replenishment-data?plant=&material_id=`
 - `GET /api/dashboard/all?region={plant}` — Executive Summary cards
 - `GET /formulary/meta|overview|doctors|items|scheme/items` · `GET /formulary/validation` (admin)
+  · `GET /formulary/consumption` (IP and OP sales by formulary status, consumables apart; no
+  compliance %) · `GET /formulary/mnc|mnc/items` (HCG's MNC and immunotherapy measures per unit and
+  region; 503 until `python -m app.etl.formulary.mnc` has run)
+- The three dashboards' filters: `Plant` (a comma list of units), `Region`, `FY` (`2026-27`, April
+  to March) with `Month`, `Type`, `Segment` and `Payer` (comma lists), `Status` (formulary /
+  non-formulary / out-of-formulary / not-in-master) and `Mnc`. Picking every value equals none,
+  except `Status`: any status pick, even all of them, means drug lines only (consumables have no
+  status); the dashboards send no `Status` when every status is ticked. A
+  filter an endpoint does not apply is still validated and named in `scope.not_applied` (and the
+  notes); compliance is always Formulary ÷ (Formulary + Out of formulary) whatever `Status` is.
 - `GET /formulary/rules/overview|items|doctors|book` (brand rules per payer, P1/P2 rule book)
 - `GET /spend/meta` · `GET /spend/attis/overview|items|doctors|consumption` · `GET /spend/scheme/overview|items|doctors`
   · `GET /spend/cash/overview|items|doctors` · `GET /spend/oof/overview|items|vendors` (purchase data;
@@ -524,7 +553,7 @@ Chats written before the switch were on the old container disk and cannot be rec
   · `GET /spend/prices/low` is the whole "to check" list behind the overview's `low_prices`: one row per
   hospital × brand × supplier holding a purchase under the low ratio of the usual cheapest, furthest
   under first, with sums (qty, value, below_cheapest, lines) and facets (hospital, product, supplier)
-- `GET /revenue/overview|materials` (HIS pharmacy sales at MRP, cost and margin; each `by_hospital` row
+- `GET /revenue/meta|overview|materials` (meta lists only the units with sales; HIS pharmacy sales at MRP, cost and margin; each `by_hospital` row
   carries `buckets`, the unit split by formulary bucket with IP and OP beside, adding up to the row)
   · `GET /executive/overview` (one screen; every figure comes from its own section's handler)
 - `GET /export/meta|sales|grn` (the sales lines and the GRN lines for download; no patient, bill, GR or
