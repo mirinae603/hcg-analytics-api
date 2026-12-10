@@ -213,6 +213,9 @@ def test_scope_echoes_the_normalised_filters(client, data):
                  "his_name": "HCG KR, Bangalore", "months": [AUG], "fy": ["2026-27"], "type": "IP",
                  "segment": "non-onco", "payer": "GOV", "payers": ["GOV"], "regions": [], "statuses": [],
                  "mnc": [], "method": "mean",
+                 # the payer group and the item search (line_filters); a fixture month without a
+                 # validation report says neither payer method
+                 "payer_groups": [], "items": [], "manufacturers": [], "generics": [], "payer_methods": {},
                  # Basis defaults to value, the only view set against HCG's budget
                  "basis": "value", "budget_judged": True, "not_applied": []}
     s = overview(client)["scope"]
@@ -585,9 +588,12 @@ def test_payer_list(client, data):
     h = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH(TPA)")["headline"]
     # GOV: 1 (A 800), 4 (A 50), 6 (C 200), 8 (A 100); CASH(TPA): 5 (B 150)
     assert (h["formulary"], h["out_of_formulary"], h["non_formulary"]) == (950.0, 150.0, 200.0)
-    every = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH,CASH(TPA)")
-    assert every["headline"] == overview(client, Plant="HC05", Month=AUG)["headline"]
-    assert every["scope"]["payer"] == "ALL"
+    # the three buckets the fixture holds are not every bucket: Not in payer master is a fourth
+    three = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH,CASH(TPA)")
+    assert three["headline"] == overview(client, Plant="HC05", Month=AUG)["headline"]
+    assert three["scope"]["payer"] == "CASH,CASH(TPA),GOV"
+    every = overview(client, Plant="HC05", Month=AUG, Payer="GOV,CASH,CASH(TPA),NOT-IN-PAYER-MASTER")
+    assert every["scope"]["payer"] == "ALL" and every["headline"] == three["headline"]
 
 
 def test_status_and_mnc_never_change_compliance(client, data):
@@ -653,8 +659,10 @@ def test_meta_lists_the_v8_filters(client, data):
     assert [s["key"] for s in m["statuses"]] == ["formulary", "non-formulary", "out-of-formulary"]
     assert [s["key"] for s in m["consumption_segments"]] == ["onco", "non-onco", "consumables"]
     assert [g["key"] for g in m["mnc_groups"]] == ["mnc-immuno", "indian-immuno", "mnc-other", "not-listed"]
-    assert m["mnc_measures"][2] == {"key": "immuno-all", "label": "Overall Immunotherapy",
-                                    "groups": ["mnc-immuno", "indian-immuno"], "to_confirm": False}
-    # the two readings of "Overall MNC Products" are flagged for the screen to say so
-    assert [x["key"] for x in m["mnc_measures"] if x["to_confirm"]] == ["mnc-incl-immuno", "mnc-excl-immuno"]
+    # HCG's measures in HCG's order; Overall MNC products is the whole list (09-12)
+    assert m["mnc_measures"][0] == {"key": "overall-mnc", "label": "Overall MNC products",
+                                    "groups": ["mnc-immuno", "indian-immuno", "mnc-other"]}
+    assert m["mnc_measures"][3] == {"key": "immuno-all", "label": "Overall immunotherapy",
+                                    "groups": ["mnc-immuno", "indian-immuno"]}
+    assert [x["key"] for x in m["mnc_presets"]] == ["overall-mnc", "immuno-all"]
     assert m["mnc_list"]["items"] == 2

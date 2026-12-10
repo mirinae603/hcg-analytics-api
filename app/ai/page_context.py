@@ -39,9 +39,10 @@ from app.core.config import settings
 # header's Value / Units switch comes as the "basis" filter.
 PAGES = {"formulary": "Formulary compliance", "spend": "Spend analysis",
          "executive": "Executive overview", "revenue": "IP & OP Revenue"}
-SECTIONS = {"attis": "Attis", "scheme": "Scheme", "cash": "Cash & TPA"}
+SECTIONS = {"attis": "Attis", "scheme": "Scheme", "cash": "Cash & TPA", "duplicates": "Duplicate molecules"}
 VIEWS = {"overview": "Overview", "doctors": "Doctors", "items": "Items", "scheme": "Scheme brands",
-         "rules": "Brand rules", "consumption": "Attis consumption", "mnc": "MNC products"}
+         "rules": "Brand rules", "consumption": "Attis consumption", "mnc": "MNC products",
+         "molecules": "Molecule margin"}
 # The Spend page names its items tab "Brands"; the Formulary page names it "Items" and its
 # consumption tab (IP and OP sales by formulary status) "Consumption".
 _VIEW_NAME_ON_PAGE = {("spend", "items"): "Brands", ("formulary", "consumption"): "Consumption"}
@@ -52,7 +53,7 @@ _VIEW_NAME_ON_PAGE = {("spend", "items"): "Brands", ("formulary", "consumption")
 FILTERS = {
     "type": ("ALL", "IP", "OP"),
     "segment": ("ALL", "onco", "non-onco", "consumables"),
-    "payer": ("ALL", "CASH", "CASH(TPA)", "GOV"),
+    "payer": ("ALL", "CASH", "CASH(TPA)", "GOV", "NOT IN PAYER MASTER"),
     "method": ("pooled", "mean"),
     # The header's Value / Units switch (the API's Basis): "value" counts rupees, "qty" units sold.
     "basis": ("value", "qty"),
@@ -64,20 +65,39 @@ FILTERS = {
 STATUS_KEYS = ("formulary", "non-formulary", "out-of-formulary", "not-in-master")
 MNC_KEYS = ("mnc-immuno", "indian-immuno", "mnc-other", "not-listed")
 _FY = re.compile(r"[0-9]{4}-[0-9]{2}")
-_LIST_MAX = 40
+# At most this many parts per list: the item search takes 50 picks per filter
+# (app/api/line_filters.py SEARCH_MAX_PICKS; a test keeps the two in step).
+_LIST_MAX = 50
+# A screen list the page had to shorten ends with '+N': N more picks it did not send. Said as
+# "and N more", so a partial list is never read as the whole filter.
+_MORE = re.compile(r"\+[0-9]{1,4}")
+# The payer group ('GOV:cghs', app/api/line_filters.py), the item search's material codes, and its
+# manufacturer and generic names (a '|' list: names hold commas).
+_PAYER_GROUP = re.compile(r"(CASH|CASH\(TPA\)|GOV|NOT IN PAYER MASTER):[a-z0-9-]{1,40}")
+_ITEM = re.compile(r"[0-9]{5,8}")
+# The apostrophe is in real names (DR.REDDY'S, VENKY'S).
+_SEARCH_NAME = re.compile(r"[A-Za-z0-9 ,.&()/+%'-]{1,80}")
+NAME_LIST_SEP = "|"
 SCREEN_FILTERS = {
     "region": lambda v: v in regions.known_regions(),
     "status": lambda v: v in STATUS_KEYS,
     "mnc": lambda v: v in MNC_KEYS,
     "fy": lambda v: bool(_FY.fullmatch(v)),
+    "pgroup": lambda v: bool(_PAYER_GROUP.fullmatch(v)),
+    "item": lambda v: bool(_ITEM.fullmatch(v)),
+    "mfr": lambda v: bool(_SEARCH_NAME.fullmatch(v)),
+    "generic": lambda v: bool(_SEARCH_NAME.fullmatch(v)),
 }
+# The screen filters whose values are names, sent as a '|' list.
+NAME_FILTERS = ("mfr", "generic")
 # The values that mean "no filter": left out of the sentence, and not a scope choice.
 _NO_FILTER = ("ALL", "pooled", "value")
 # Payer and segment come as a comma list when several are picked (each part one of FILTERS'
 # values). The report tools take one value of each, so a list is a screen-only filter too.
 MULTI_FILTERS = ("payer", "segment")
 _SCREEN_WORDS = {"region": "region", "status": "formulary status", "mnc": "MNC group", "fy": "financial year",
-                 "payer": "payer", "segment": "material type"}
+                 "payer": "payer", "segment": "material type", "pgroup": "payer group", "item": "item",
+                 "mfr": "manufacturer", "generic": "molecule"}
 # How the page counts, not what it selects: the report tools take no such argument (they answer
 # in rupees), so it is never a report scope choice and the line says it in its own words.
 _HOW_COUNTED = ("basis",)
@@ -106,14 +126,24 @@ def _one_of(value, allowed) -> bool:
     return isinstance(value, str) and value in allowed
 
 
-def _list_value(value, ok) -> str | None:
-    """A comma list whose every part `ok` accepts, de-duplicated; None for anything else."""
+def _list_value(value, ok, sep: str = ",", more: bool = False) -> str | None:
+    """A `sep` list (a comma, or '|' for names) whose every part `ok` accepts, de-duplicated; None
+    for anything else. With `more`, a last part '+N' (the picks the page left out) is kept."""
     if not isinstance(value, str):
         return None
-    parts = value.split(",")
+    parts = value.split(sep)
+    tail = [parts.pop()] if more and len(parts) > 1 and _MORE.fullmatch(parts[-1]) else []
     if len(parts) > _LIST_MAX or not all(ok(p) for p in parts):
         return None
-    return ",".join(dict.fromkeys(parts))
+    return sep.join([*dict.fromkeys(parts), *tail])
+
+
+def _list_words(value: str) -> str:
+    """A screen list as the context line says it: a last '+N' part as 'and N more'."""
+    head, sep, n = value.rpartition("+")
+    if sep and head[-1:] in (",", NAME_LIST_SEP) and _MORE.fullmatch(sep + n):
+        return f"{head[:-1]} and {n} more"
+    return value
 
 
 def normalise(raw: dict | None) -> dict:
@@ -123,7 +153,9 @@ def normalise(raw: dict | None) -> dict:
     Keys: page (required), section, view, month ('ALL' or up to 12 'YYYY-MM' joined by
     commas), plant ('ALL', a SAP plant code such as 'HC05', or up to 40 joined by commas,
     upper-cased), and filters (type, segment, payer, method, basis, where segment and payer may
-    also be a comma list; and the screen-only lists region, status, mnc, fy). Anything else
+    also be a comma list; and the screen-only lists region, status, mnc, fy, pgroup (payer group),
+    item, and mfr and generic as '|' lists; up to _LIST_MAX parts, then '+N' for the picks left
+    out). Anything else
     (label, monthLabel, hospital, unknown keys) is
     discarded. Safe to call twice: a normalised dict normalises to itself."""
     if not isinstance(raw, dict) or not _one_of(raw.get("page"), PAGES):
@@ -147,7 +179,7 @@ def normalise(raw: dict | None) -> dict:
             if v:
                 kept[k] = v
         for k, ok in SCREEN_FILTERS.items():
-            v = _list_value(filters.get(k), ok)
+            v = _list_value(filters.get(k), ok, NAME_LIST_SEP if k in NAME_FILTERS else ",", more=True)
             if v:
                 kept[k] = v
         if kept:
@@ -259,7 +291,7 @@ def context_line(ctx: dict | None) -> str:
         parts.append("filters: " + ", ".join(filters))
     if chosen.get("basis") == "qty":
         parts.append(_COUNTED_IN_UNITS)
-    screen = [f"{_SCREEN_WORDS[k]} {chosen[k]}" for k in screen_keys]
+    screen = [f"{_SCREEN_WORDS[k]} {_list_words(chosen[k])}" for k in screen_keys]
     if screen:
         parts.append("the screen also filters " + ", ".join(screen)
                      + " (the report tools cannot apply these; mention it if it matters)")

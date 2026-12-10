@@ -308,7 +308,7 @@ def test_vendor_and_brand_drills_keep_the_selections_cheapest(client, data):
     # p3 and p6 were the cheapest: nothing above it; p9's 0.01 is in the value only
     assert (d["headline"]["extra_paid_vs_cheapest"], d["headline"]["molecules_with_spread"]) == (0.0, 0)
     assert (d["headline"]["value"], d["headline"]["vendors"]) == (20150.01, 1)
-    assert any("vendor, brand, formulary status or MNC group is selected" in n and "usual cheapest" in n
+    assert any("vendor, brand, MNC group, item, manufacturer or molecule is selected" in n and "usual cheapest" in n
                for n in d["notes"])
     # one SAP code: p2 + p4 = 97,000 for 7 vials at 5,000 -> 62,000
     assert prices(client, Month=AUG, Vendor="50990.0")["headline"]["extra_paid_vs_cheapest"] == 62000.0
@@ -876,18 +876,30 @@ def tags(data, monkeypatch):
     return data
 
 
-def test_status_and_mnc_keep_the_selections_cheapest(client, tags):
-    # formulary in Aug's Item Master: 101001 (p1, p2, p8) and 201001 (p5), each set against the
-    # whole selection's usual cheapest (5,000 a vial, 1.50 a tablet): 1,30,000 + 60,000 + 50
-    f = prices(client, Month=AUG, Status="formulary")
-    assert f["headline"]["extra_paid_vs_cheapest"] == 190050.0
-    assert any("formulary status or MNC group is selected" in n for n in f["notes"])
+def test_mnc_and_the_item_search_keep_the_selections_cheapest(client, tags):
+    # 101001 (p1, p2, p8) set against the whole selection's usual cheapest (5,000 a vial)
     m = prices(client, Month=AUG, Mnc="mnc-immuno")
     assert m["headline"]["extra_paid_vs_cheapest"] == 190000.0
-    # July has no Item Master of its own: a status leaves it out, and says so
-    both = prices(client, Month=f"{JUL},{AUG}", Status="formulary")
-    assert any(n.startswith("Months without their own Item Master (Jul-26)") for n in both["notes"])
-    assert generic(client, Month=AUG, Status="out-of-formulary")["headline"]["value"] == 20000.0   # g3
+    assert any("MNC group, item, manufacturer or molecule is selected" in n for n in m["notes"])
+    # the search's catalog needs the formulary build's sales_items (the purchases join it)
+    pd.DataFrame([{"period": AUG, "material": "201001", "material_desc": "PARA", "manufacturer": "M",
+                   "generic_name": "PARACETAMOL", "cost": 1.0}]).to_parquet(tags / "formulary" / "sales_items.parquet")
+    i = prices(client, Month=AUG, Item="101001")
+    assert i["headline"]["extra_paid_vs_cheapest"] == 190000.0 and i["scope"]["items"] == ["101001"]
+
+
+def test_status_and_payer_group_are_named_not_applied(client, tags):
+    """HCG 09-12: spend analysis splits by payer, not by formulary status; purchases have no payer."""
+    plain = prices(client, Month=AUG)
+    f = prices(client, Month=AUG, Status="formulary")
+    assert f["headline"] == plain["headline"]
+    assert [n["filter"] for n in f["scope"]["not_applied"]] == ["Status"]
+    g = generic(client, Month=AUG, Status="out-of-formulary")
+    assert g["headline"] == generic(client, Month=AUG)["headline"]
+    assert any(n["filter"] == "Status" for n in g["scope"]["not_applied"])
+    assert PI.NOTE_DRUG_PURCHASES in g["notes"]
+    lst = client.get("/spend/prices/molecules", params={"Month": AUG, "Status": "formulary"}).json()
+    assert lst["not_applied"][0]["filter"] == "Status"
 
 
 def test_region_units_and_years(client, tags):

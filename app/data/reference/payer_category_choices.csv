@@ -1,0 +1,4 @@
+unit_code,customer_id,customer_name,bucket,source
+HC33,69866,Mumbai Port Authority,CASH(TPA),"HCG's WS payer column (Aug-26 sales file), as HCG's credit-control team classifies it; to confirm with HCG's credit-control team (the customer has CASH(TPA) and GOV agreements in the Nov-2026 payer master)"
+HO01,14834,Oil and Natural Gas Corporation Ltd,GOV,"HCG's WS payer column (Aug-26 sales file), as HCG's credit-control team classifies it; to confirm with HCG's credit-control team (the customer has CASH(TPA) and GOV agreements in the Nov-2026 payer master)"
+HO01,33260,GACL,CASH(TPA),"HCG's WS payer column (Aug-26 sales file), as HCG's credit-control team classifies it; to confirm with HCG's credit-control team (the customer has CASH(TPA) and GOV agreements in the Nov-2026 payer master)"

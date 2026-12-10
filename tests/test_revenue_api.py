@@ -128,7 +128,11 @@ def test_headline_is_mrp_less_cost_as_a_ratio_of_sums(client, data):
     assert d["scope"] == {"plant": KR, "plants": [KR], "plant_name": d["scope"]["plant_name"],
                           "his_name": "HCG KR, Bangalore", "regions": [], "months": [AUG], "fy": ["2026-27"],
                           "type": "ALL", "segment": "ALL", "segments": [], "payer": "ALL", "payers": [],
-                          "statuses": [], "mnc": [], "not_applied": []}
+                          "statuses": [], "mnc": [], "not_applied": [],
+                          # the payer group and the item search (line_filters); fixture months carry no
+                          # validation report, so no payer method
+                          "payer_groups": [], "items": [], "manufacturers": [], "generics": [],
+                          "payer_methods": {}}
     assert d["months_available"] == [JUN, JUL, AUG]                       # not the summary's May
     assert d["month_labels"] == {JUN: "Jun-26", JUL: "Jul-26", AUG: "Aug-26"}
     # previous published month, same scope: rows 9-11, MRP 960, cost 590 -> 370 = 38.54%

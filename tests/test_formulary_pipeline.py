@@ -2,9 +2,10 @@
 #
 # HCG's real files carry patient data and never enter the repo, so this builds a miniature
 # copy of their layout in tmp_path (hash-named top folder, a consolidated sales workbook with
-# a Raw sheet, a pivot sheet and the WS sheet with HCG's lookup columns, an Item Master, a
-# Payer Master with its marker row above the header) and runs the real build into tmp
-# folders. It checks the numbers, that nothing line-level or patient-level is published, and
+# a Raw sheet carrying PAYER1ID, a pivot sheet and the WS sheet with HCG's lookup columns, an
+# Item Master, a payer master with its id sheet and HCG's old name sheet, neither of them first)
+# and runs the real build into tmp folders. August is matched by payer id (PAYER1ID from the
+# Raw sheet by row position); July, written without PAYER1ID, by HCG's name method. It checks the numbers, that nothing line-level or patient-level is published, and
 # the abort rules. Every directory is passed explicitly: nothing here touches app/data.
 from __future__ import annotations
 
@@ -49,7 +50,21 @@ HCG_CLASS = {"101001": "FORMULARYR", "101002": "OUT OF FORMULARY", "101003": "FO
              "201005": "FORMULARYR-OPD", "300001": "#N/A"}
 SEGMENT = {"1": "A-Onco", "2": "B-Non Onco", "3": "C-Consumables"}
 
-# Payer Master rows in sheet order: (CUSTOMERNAME, Type, Final after Discussion)
+# The payer master's id sheet: (Unit Code, CUSTOMERID, AGREEMENTID, CUSTOMERNAME, Payer Group
+# Mapping, Payer Category Type). A 'Nill' row (a unit outside the dashboard) and an exact
+# duplicate are counted and skipped.
+PAYER_IDS = [
+    ("HC05", 1001, 5001, "ECHS", "ECHS", "GOV"),
+    ("HC05", 1002, 5002, "SPECIAL STATE SCHEME", "Govt Schemes", "GOV"),
+    ("HC05", 1003, 5003, "Central Government Health Scheme (CGHS)", "CGHS", "GOV"),
+    ("HC06", 2001, 6001, "ECHS", "ECHS", "GOV"),
+    ("HC06", 2002, 6002, "STAR HEALTH INSURANCE", "Insurance(Tpa)", "CASH(TPA)"),
+    ("Nill", 9001, 9901, "ELSEWHERE LTD", "Corporate PVT", "CASH(TPA)"),
+    ("HC05", 1001, 5001, "ECHS", "ECHS", "GOV"),
+]
+ID_HEADER = ["LOCATIONID SAP", "Unit Code", "LOCATIONNAME", "CUSTOMERID", "CUSTOMERNAME", "AGREEMENTID",
+             "Payer Group Mapping", "Payer Category Type"]
+# HCG's old name sheet, in sheet order: (CUSTOMERNAME, Type, Final after Discussion)
 PAYERS = [
     ("ECHS", "GOV", "GOV"),
     ("Central Government Health Scheme (CGHS)", "GOV", "CASH(TPA)"),   # first row wins
@@ -67,33 +82,36 @@ KABHD,"HCG DR, Bangalore",10108,HC06,"HCG DR, Bangalore",high,test
 
 
 def L(hosp, typ, code, cost, payer=None, hcg_payer="CASH", doc=("D1", "Dr A"), qty=1, mrp=None,
-      day=5):
-    """One sales line: (hospital, type, material, cost, payer, HCG's payer, doctor)."""
+      day=5, pid=None):
+    """One sales line: (hospital, type, material, cost, payer, HCG's payer, doctor, PAYER1ID)."""
     return dict(hosp=hosp, typ=typ, code=code, cost=cost, payer=payer, hcg_payer=hcg_payer,
-                doc=doc, qty=qty, mrp=mrp if mrp is not None else (cost or 0) * 1.5, day=day)
+                doc=doc, qty=qty, mrp=mrp if mrp is not None else (cost or 0) * 1.5, day=day, pid=pid)
 
 
 LINES = [
-    L(KR, "IP", 101001, 1000.0, "ECHS", "GOV"),                                    # A onco, R, GOV
+    L(KR, "IP", 101001, 1000.0, "ECHS", "GOV", pid=1001),                          # A onco, R, GOV
     L(KR, "IP", 101002, 200.0, None, "CASH"),                                      # B onco
     L(KR, "OP", 201001, 300.0, "Blank ", "CASH", doc=("D2", "Dr B")),              # C non-onco
-    L(KR, "IP", 201002, 400.0, "Special  State Scheme", "GOV", doc=("D2", "DR B")),  # A override
+    L(KR, "IP", 201002, 400.0, "Special  State Scheme", "GOV", doc=("D2", "DR B"),
+      pid=5002),                                                                   # A, agreement id
     L(KR, "IP", 201003, 50.0, "", "CASH"),                                         # A consumable class
     L(KR, "IP", 300001, 70.0, "", "CASH"),                                         # consumable
-    L(KR, "IP", 101003, 500.0, "ECHS", "GOV", doc=(None, None)),                   # A onco P GOV
-    L(KR, "IP", 201004, 100.0, "New Insurer Ltd", "CASH(TPA)", doc=("D2", "Dr B")),  # B, unmatched
-    L(KR, "IP", 201005, None, "Central Government Health Scheme (CGHS)", "CASH(TPA)"),  # empty cost
+    L(KR, "IP", 101003, 500.0, "ECHS", "GOV", doc=(None, None), pid=1001),         # A onco P GOV
+    L(KR, "IP", 201004, 100.0, "New Insurer Ltd", "CASH(TPA)", doc=("D2", "Dr B"),
+      pid=1099),                                                                   # B, id not in master
+    L(KR, "IP", 201005, None, "Central Government Health Scheme (CGHS)", "CASH(TPA)",
+      pid=1003),                                                                   # empty cost; GOV by id
     L(KR, "OP", 201001, 20.0, None, "CASH", doc=("D2", "Dr B")),                   # C
-    L(DR, "IP", 101001, 800.0, "Star Health Insurance", "CASH(TPA)", doc=("D9", "Dr Z")),
-    L(DR, "IP", 101002, 150.0, "Star Health Insurance", "CASH(TPA)", doc=("D9", "Dr Z")),
+    L(DR, "IP", 101001, 800.0, "Star Health Insurance", "CASH(TPA)", doc=("D9", "Dr Z"), pid=2002),
+    L(DR, "IP", 101002, 150.0, "Star Health Insurance", "CASH(TPA)", doc=("D9", "Dr Z"), pid=2002),
     L(DR, "OP", 201004, 60.0, None, "CASH", doc=("D9", "Dr Z")),
     L(DR, "OP", 101004, 40.0, None, "CASH", doc=("D9", "Dr Z")),
-    L(DR, "IP", 300001, 90.0, "ECHS", "GOV", doc=("D9", "Dr Z")),
+    L(DR, "IP", 300001, 90.0, "ECHS", "GOV", doc=("D9", "Dr Z")),                  # credit, no payer id
 ]
 SECRET_UHIDS = {f"UH{i:06d}" for i in range(len(LINES))}
 
 
-def _sales_rows(lines, period="2026-08", hcg=True):
+def _sales_rows(lines, period="2026-08", hcg=True, payer_ids=False):
     y, m = map(int, period.split("-"))
     out = []
     for i, ln in enumerate(lines):
@@ -115,17 +133,23 @@ def _sales_rows(lines, period="2026-08", hcg=True):
         if hcg:
             row.update({HCG_COLS[0]: HCG_CLASS[code], HCG_COLS[1]: ln["hcg_payer"],
                         HCG_COLS[2]: "x", HCG_COLS[3]: SEGMENT[code[0]]})
+        if payer_ids:
+            row["PAYER1ID"] = ln["pid"]
         out.append(row)
     return out
 
 
-def write_sales(path: Path, lines, period="2026-08", hcg=True, ws_name="IP&OP Con WS August 26"):
+def write_sales(path: Path, lines, period="2026-08", hcg=True, ws_name="IP&OP Con WS August 26",
+                payer_ids=True):
+    """HCG's consolidated workbook: the Raw line sheet (with PAYER1ID unless payer_ids=False, as
+    HCG's Aug-26 file), a pivot, and the WS sheet with HCG's lookup columns but no PAYER1ID."""
     wb = Workbook()
     raw = wb.active
     raw.title = "IP&OP Con Raw August 26"          # line sheet WITHOUT HCG's columns
-    raw.append(LINE_COLS)
-    for r in _sales_rows(lines, period, hcg=False):
-        raw.append([r[c] for c in LINE_COLS])
+    raw_cols = LINE_COLS + (["PAYER1ID"] if payer_ids else [])
+    raw.append(raw_cols)
+    for r in _sales_rows(lines, period, hcg=False, payer_ids=payer_ids):
+        raw.append([r[c] for c in raw_cols])
     pivot = wb.create_sheet("Sheet1")
     pivot.append([None])
     pivot.append(["Sum of QTY", "Column Labels"])
@@ -154,15 +178,26 @@ def write_master(path: Path, master=MASTER, code_header="Material", extra_header
     wb.save(path)
 
 
-def write_payer_master(path: Path):
+def write_payer_master(path: Path, id_rows=PAYER_IDS, id_sheets=1, name_sheet=True):
+    """HCG's payer master workbook ('Customer VS Agreement ... Payer Master'): a notes sheet first,
+    then `id_sheets` copies of the id sheet, then HCG's old name sheet (marker row above its
+    header) unless name_sheet=False."""
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Sheet1"
-    ws.append([None, None, None, "CC", "CC", "ü"])                 # marker row
-    ws.append(["LOCATIONID", "LOCATIONNAME", "CUSTOMERNAME", "Type",
-               "Final after Discussion 5.2.2026", "AGREEMENTNAME"])
-    for name, typ, final in PAYERS:
-        ws.append([10107, "HCG KR, Bangalore", name, typ, final, f"{name} IP"])
+    notes = wb.active
+    notes.title = "Notes"
+    notes.append(["Payer master from HIS, Nov 2026"])
+    for n in range(id_sheets):
+        ws = wb.create_sheet(f"Payer data copy {n}" if n else "Updated Payer data dump Frm HIS")
+        ws.append(ID_HEADER)
+        for unit, cid, aid, name, group, cat in id_rows:
+            ws.append([10107, unit, "HCG", cid, name, aid, group, cat])
+    if name_sheet:
+        ws = wb.create_sheet("OLD Payer Master")
+        ws.append([None, None, None, "CC", "CC", "ü"])                 # marker row
+        ws.append(["LOCATIONID", "LOCATIONNAME", "CUSTOMERNAME", "Type",
+                   "Final after Discussion 5.2.2026", "AGREEMENTNAME"])
+        for name, typ, final in PAYERS:
+            ws.append([10107, "HCG KR, Bangalore", name, typ, final, f"{name} IP"])
     wb.save(path)
 
 
@@ -274,9 +309,55 @@ def test_payer_buckets(env):
     run(env)
     s = tables(env)[C.SUMMARY]
     kr = s[s["plant"] == "HC05"].groupby("payer_bucket")["cost"].sum()
-    # CASH: blank/'Blank '/'' payers (200 + 300 + 50 + 70 + 20); GOV: ECHS 1000 + 500 and the
-    # override 400; CASH(TPA): unmatched 100 and CGHS (first master row) 0
-    assert kr.to_dict() == pytest.approx({"CASH": 640.0, "GOV": 1900.0, "CASH(TPA)": 100.0})
+    # August is matched by payer id. CASH: blank/'Blank '/'' payers (200 + 300 + 50 + 70 + 20);
+    # GOV: ECHS 1000 + 500 (customer id), the state scheme 400 (its agreement id) and CGHS 0 (the
+    # name method's first master row said CASH(TPA)); the insurer's id is not in the master: 100
+    assert kr.to_dict() == pytest.approx({"CASH": 640.0, "GOV": 1900.0, "NOT IN PAYER MASTER": 100.0})
+
+
+def test_payer_groups_nest_under_their_buckets(env):
+    run(env)
+    s = tables(env)[C.SUMMARY]
+    g = s.groupby(["plant", "payer_bucket", "payer_group"])["cost"].sum().round(2).to_dict()
+    assert g == {("HC05", "CASH", "Cash"): 640.0, ("HC05", "GOV", "ECHS"): 1500.0,
+                 ("HC05", "GOV", "Govt Schemes"): 400.0, ("HC05", "GOV", "CGHS"): 0.0,
+                 ("HC05", "NOT IN PAYER MASTER", "Not in payer master"): 100.0,
+                 ("HC06", "CASH", "Cash"): 100.0, ("HC06", "CASH(TPA)", "Insurance(Tpa)"): 950.0,
+                 ("HC06", "NOT IN PAYER MASTER", "Not in payer master"): 90.0}
+    # every table with payer_bucket carries payer_group beside it
+    for name, df in tables(env).items():
+        if "payer_bucket" in df.columns:
+            assert "payer_group" in df.columns and df["payer_group"].notna().all(), name
+
+
+def test_formulary_payers_holds_every_line_with_its_payer(env):
+    run(env)
+    t = tables(env)
+    p = t[C.PAYERS]
+    assert int(p["lines"].sum()) == len(LINES)
+    assert p["cost"].sum() == pytest.approx(t[C.SUMMARY]["cost"].sum())
+    by = p.groupby("payer_match")["lines"].sum().to_dict()
+    assert by == {"cash": 7, "customer_id": 5, "agreement_id": 1, "unknown_id": 1, "no_id": 1}
+    row = p[p["payer_match"] == "unknown_id"].iloc[0]
+    assert (row["plant"], row["payer_id"], row["payer_name"]) == ("HC05", "1099", "New Insurer Ltd")
+    star = p[p["payer_id"] == "2002"]
+    assert set(star["payer_name"]) == {"STAR HEALTH INSURANCE"}          # the master's name for a matched id
+    assert p.loc[p["payer_match"] == "cash", "payer_name"].isna().all()
+    assert {"PAYER1_ID", "PAYER1ID"}.isdisjoint({c.upper() for c in p.columns})
+
+
+def test_a_month_without_payer_ids_is_matched_by_name(env):
+    _add_july(env, lines=[L(DR, "IP", 101001, 800.0, "Star Health Insurance", "GOV"),
+                          L(DR, "IP", 101002, 150.0, None, "CASH")])
+    rep = run(env)
+    s = tables(env)[C.SUMMARY]
+    jul = s[s["period"] == "2026-07"]
+    assert dict(zip(jul["payer_bucket"], jul["payer_group"])) == {
+        "GOV": "Group not available (no payer id)", "CASH": "Cash"}       # GOV by payer_overrides.csv
+    assert rep["months"]["2026-07"]["payers"]["method"] == "name"
+    assert rep["months"]["2026-07"]["payers"]["id_source"] is None
+    assert rep["months"]["2026-08"]["payers"]["method"] == "id"
+    assert any("no sheet carries PAYER1ID" in w for w in rep["months"]["2026-07"]["warnings"])
 
 
 def test_validation_report(env):
@@ -288,14 +369,45 @@ def test_validation_report(env):
     assert m["source"]["rows_read"] == len(LINES) and m["source"]["has_hcg_columns"] is True
     assert m["item_master"]["materials"] == len(MASTER)
     assert m["drugs"]["found_in_master_pct"] == 100.0
-    for what in ("category", "payer", "segment"):
+    for what in ("category", "payer_name_method", "segment"):
         assert m["agreement"][what]["lines_pct"] == 100.0, (what, m["agreement"][what])
+    # the id method parts from HCG's column where HCG's new master does: CGHS is GOV by id, the
+    # insurer's id and the id-less ECHS bill are not in the master (12 of 15 lines agree)
+    assert m["agreement"]["payer"]["lines_pct"] == 80.0
     assert m["agreement"]["category"]["by_hospital"]["KABHK"]["lines"] == 10
-    assert m["payers"]["unmatched_top50"] == [{"name": "NEW INSURER LTD", "lines": 1, "cost": 100.0}]
-    assert m["payers"]["by_source"]["override"]["lines"] == 1
+    pay = m["payers"]
+    assert pay["method"] == "id"
+    assert pay["id_source"] == {"sheet": "IP&OP Con Raw August 26", "how": "companion sheet by row position",
+                                "rows_checked": len(LINES)}
+    # HCG's name method is still reported: the names it could not find, the conflicting master rows
+    assert pay["unmatched_top50"] == [{"name": "NEW INSURER LTD", "lines": 1, "cost": 100.0}]
+    assert pay["conflicting_master_names_used"][0]["lines"] == 1
     assert v["payer_master"]["conflicting_names"][0]["name"] == "CENTRAL GOVERNMENT HEALTH SCHEME (CGHS)"
-    assert m["payers"]["conflicting_master_names_used"][0]["lines"] == 1
+    assert {k: b["lines"] for k, b in pay["by_match"].items()} == {
+        "agreement_id": 1, "cash": 7, "customer_id": 5, "no_id": 1, "unknown_id": 1}
+    assert [(r["plant"], r["payer_id"], r["match"], r["cost"]) for r in pay["not_in_master"]] == [
+        ("HC05", "1099", "unknown_id", 100.0), ("HC06", None, "no_id", 90.0)]
+    assert pay["not_in_master_total"] == {"lines": 2, "cost": 190.0, "payers": 2}
+    moved = {(r["name_bucket"], r["bucket"], r["name_match"]): r["lines"] for r in pay["moved_from_name_method"]}
+    assert moved == {("CASH(TPA)", "NOT IN PAYER MASTER", "name_unmatched"): 1,
+                     ("CASH(TPA)", "GOV", "name_master"): 1, ("GOV", "NOT IN PAYER MASTER", "name_master"): 1}
+    assert pay["reconcile"]["lines"] == len(LINES)
+    assert any("not in HCG's payer master" in w for w in m["warnings"])
+    pm = v["payer_master"]
+    assert (pm["id_sheet"], pm["name_sheet"]) == ("Updated Payer data dump Frm HIS", "OLD Payer Master")
+    assert (pm["report"]["nill_rows"], pm["report"]["duplicates"]) == (1, 1)
     assert m["kr"]["scheme"] == {"restricted": 1000.0, "preferred": 500.0}
+    hm = m["hcg_method"]["kr"]
+    assert (hm["restricted"], hm["preferred"]) == (1000.0, 500.0)
+    # every KR line once on its name bucket (all material types); the brand rules as the published
+    # block reads them, all drugs and per segment
+    s = tables(env)[C.SUMMARY]
+    assert sum(hm["by_payer"].values()) == pytest.approx(s.loc[s["plant"] == C.KR_PLANT, "cost"].sum())
+    assert set(hm["brand_rules"]) == set(m["brand_rules"]["kr"])
+    assert set(hm["brand_rules_by_segment"]) == {"onco", "non-onco"}
+    for measure, block in hm["brand_rules"].items():
+        assert sum(hm["brand_rules_by_segment"][seg][measure]["cost"] for seg in ("onco", "non-onco")) == \
+            pytest.approx(block["cost"]), measure
     assert set(v["tables"]) == set(C.TABLES)
     assert rep["months"]["2026-08"]["period"] == "2026-08"
 
@@ -337,9 +449,10 @@ def test_the_line_cache_stays_outside_the_data_dir_and_drops_patient_columns(env
 
 # --- rebuilds ------------------------------------------------------------------------------
 def _add_july(env, lines=None):
+    """July as HCG sent it: no PAYER1ID in any sheet, so its payers are matched by name."""
     dash = env["dash"]
     write_sales(dash / "IP and OP sales" / "IP and OP Sales Consolidated file July 2026.xlsx",
-                lines or LINES[:6], period="2026-07", ws_name="IP&OP Jul 26 WS")
+                lines or LINES[:6], period="2026-07", ws_name="IP&OP Jul 26 WS", payer_ids=False)
     write_master(dash / "Item Master Sheet" /
                  "Copy of item master for formulary complience July 2026.xlsx")
 
@@ -365,12 +478,44 @@ def test_rebuilding_one_month_replaces_only_that_month(env):
 
 
 def test_overrides_are_month_scoped(env):
+    # July (no payer ids) is matched by name: the July-only override row makes Star GOV there;
+    # August is matched by Star's payer id (CASH(TPA)), whatever the overrides say
     _add_july(env, lines=[L(DR, "IP", 101001, 800.0, "Star Health Insurance", "GOV")])
     run(env)
     s = tables(env)[C.SUMMARY]
     star = s[(s["plant"] == "HC06") & (s["formulary_class"] == "FORMULARYR")]
     assert dict(zip(star["period"], star["payer_bucket"])) == {"2026-07": "GOV",
                                                                 "2026-08": "CASH(TPA)"}
+
+
+def test_the_payer_tables_must_reconcile_with_the_summary(env):
+    from app.etl.formulary import validate as V
+    rep = run(env, dry_run=True)["months"]["2026-08"]
+    assert V.abort_reasons(rep) == []
+    rep["payers"]["reconcile"]["lines"] -= 1
+    rep["payers"]["reconcile"]["cost_diff_vs_summary"] = 5.0
+    assert [r for r in V.abort_reasons(rep) if "formulary_payers" in r] == [
+        "2026-08: formulary_payers holds 14 lines but the summary 15",
+        "2026-08: formulary_payers cost differs from the summary by 5.0000, more than rounding "
+        f"({rep['payers']['reconcile']['rounding_allowance']:,.4f})"]
+
+
+def test_the_products_table_keys_each_drug_sold(env):
+    run(env)
+    p = tables(env)[C.PRODUCTS]
+    sold_drugs = {str(ln["code"]) for ln in LINES if str(ln["code"])[0] in "12"}
+    assert set(p["material"]) == sold_drugs and set(p["period"]) == {"2026-08"}
+    # the fixture's descriptions ('MASTER DESC 101001') give no strength or form: not compared
+    assert p["molecule_key"].isna().all() and set(p["molecule"]) == {f"MINOR{c}" for c in sold_drugs}
+
+
+def test_a_month_without_payer_ids_needs_the_name_sheet(env):
+    write_payer_master(env["dash"] / "Copy of Copy of Payer Master Final Sheet.xlsx", name_sheet=False)
+    write_sales(env["dash"] / "IP and OP sales" / "IP & OP Consolidated File August 26.xlsx", LINES,
+                payer_ids=False)
+    with pytest.raises(BuildError, match="needs the payer master's name sheet"):
+        run(env)
+    assert _nothing_published(env)
 
 
 def test_from_cache_gives_the_same_tables(env):

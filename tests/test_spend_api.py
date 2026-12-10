@@ -549,9 +549,9 @@ def test_brands_for_one_section_are_its_own_ranked_by_its_gain(client, data):
     assert client.get("/spend/brands", params={"Section": "attis"}).status_code == 400
 
 
-# ---------- v8: units, regions, years, the formulary status of a sales line, MNC ----------
-# Each switch row's status comes from the formulary build's sales_items, by (month, material):
-# 101001 formulary, 201002 out of formulary, 101005 non-formulary, 300001 a consumable (none).
+# ---------- v8: units, regions, years, MNC; the formulary status is not a spend filter ----------
+# The formulary build's sales_items, by (month, material): 101001 formulary, 201002 out of
+# formulary, 101005 non-formulary, 300001 a consumable (none).
 SALES_GROUPS = {"101001": ("A", "Onco Drugs"), "201002": ("B", "Other Drugs"), "101005": ("C", "Onco Drugs"),
                 "300001": ("X", "Consumables")}
 
@@ -572,17 +572,17 @@ def sales(data, monkeypatch):
     return data
 
 
-def test_status_comes_from_the_sales_lines(client, sales):
+def test_status_is_checked_and_named_not_applied(client, sales):
+    """HCG 09-12: spend analysis splits by payer (Cash, TPA, GOV), not by formulary status."""
     scheme = get(client, "/spend/scheme/overview", Month=AUG)
-    # formulary: 101001 rows 1, 2, 6 -> 1200 + 600 + 600
     f = get(client, "/spend/scheme/overview", Month=AUG, Status="formulary")
-    assert f["headline"]["saving_missed"] == 2400.0 and f["scope"]["statuses"] == ["formulary"]
-    # every drug status leaves the suture (a consumable, no status) out: 2658 - 8
-    drugs = get(client, "/spend/scheme/overview", Month=AUG, Status="formulary,non-formulary,out-of-formulary")
-    assert drugs["headline"]["saving_missed"] == scheme["headline"]["saving_missed"] - 8.0
-    # cash: out of formulary is 201002, row c3: 6 x (120 - 50)
+    assert f["headline"] == scheme["headline"]
+    assert f["scope"]["not_applied"] == [{"filter": "Status", "why": spend.WHY_STATUS_SPEND}]
+    assert spend.WHY_STATUS_SPEND in f["notes"] and "statuses" not in f["scope"]
     c = get(client, "/spend/cash/overview", Month=AUG, Status="out-of-formulary")
-    assert c["headline"]["margin_loss"] == pytest.approx(420.0)
+    assert c["headline"] == get(client, "/spend/cash/overview", Month=AUG)["headline"]
+    items = get(client, "/spend/scheme/items", Month=AUG, Status="formulary")
+    assert items["not_applied"] == [{"filter": "Status", "why": spend.WHY_STATUS_SPEND}]
     assert client.get("/spend/scheme/overview", params={"Status": "nope"}).status_code == 400
 
 
@@ -610,4 +610,4 @@ def test_meta_units_carry_their_sections(client, sales):
     assert [(u["plant"], u["region"], u["sections"]) for u in m["units"]] == [
         (DR, "Not assigned", ["scheme", "cash", "attis"]), (KR, "Karnataka", ["scheme", "cash", "attis"])]
     assert [r["key"] for r in m["regions"]] == ["Karnataka", "Not assigned"]
-    assert [s["key"] for s in m["statuses"]] == ["formulary", "non-formulary", "out-of-formulary"]
+    assert "statuses" not in m                       # no Status chip on Spend Analysis

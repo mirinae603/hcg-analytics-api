@@ -10,6 +10,7 @@
 #   Endo, Jun drugs only, the 48.56% used margin and the 41 bifurcated brands.
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -220,15 +221,28 @@ def real_aug():
     spend.clear_caches()
 
 
+def _hcg_method_kr() -> dict:
+    """HCG's KR Aug-26 figures on HCG's own payer-name method (spend_validation.json): HCG's email
+    was made with payer names; the dashboard assigns payers by payer id (HCG, 09-12)."""
+    return json.loads((_SWITCH.parent / "spend_validation.json").read_text())["months"][AUG]["hcg_method"]["kr"]
+
+
 @real
 def test_real_kr_aug_sutures_and_endo_match_hcgs_summary(client, real_aug):
+    # HCG's S6 Summary rows 10-11, on HCG's name method
+    hm = _hcg_method_kr()
+    parts = hm["healthium_parts"]
+    assert money(parts["sutures"]) == pytest.approx((50_199.59, 17_233.66, 32_965.93), abs=0.01)
+    assert money(parts["endo"]) == pytest.approx((28_875.00, 13_377.61, 15_497.39), abs=0.01)
+    assert parts["sutures"]["saving_pct"] == pytest.approx(65.67, abs=0.01)
+    assert parts["endo"]["saving_pct"] == pytest.approx(53.67, abs=0.01)
+    assert money(hm["healthium"]) == pytest.approx((79_074.59, 30_611.27, 48_463.32), abs=0.01)
+    # the dashboard (id method 09-12: KR's CGHS and other GOV ids add scheme lines), its parts adding up
     h = get(client, "/spend/scheme/overview", Plant=KR, Month=AUG)["groups"]["healthium"]
-    # HCG's S6 Summary rows 10-11
-    assert money(h["sutures"]) == pytest.approx((50_199.59, 17_233.66, 32_965.93), abs=0.01)
-    assert money(h["endo"]) == pytest.approx((28_875.00, 13_377.61, 15_497.39), abs=0.01)
-    assert h["sutures"]["pct"] == pytest.approx(65.67, abs=0.01)
-    assert h["endo"]["pct"] == pytest.approx(53.67, abs=0.01)
-    assert money(h) == pytest.approx((79_074.59, 30_611.27, 48_463.32), abs=0.01)
+    assert money(h["sutures"]) == pytest.approx((140_552.84, 50_788.81, 89_764.03), abs=0.01)  # was 50,199.59 ...
+    assert money(h["endo"]) == pytest.approx((114_952.53, 57_016.22, 57_936.31), abs=0.01)     # was 28,875.00 ...
+    assert (h["sutures"]["pct"], h["endo"]["pct"]) == pytest.approx((63.87, 50.40), abs=0.01)  # was 65.67, 53.67
+    assert money(h) == pytest.approx((255_505.37, 107_805.03, 147_700.34), abs=0.01)           # was 79,074.59 ...
 
 
 @real
@@ -266,11 +280,18 @@ def test_real_kr_jun_onco_plus_non_onco_matches_hcgs_june(client):
 
 @real
 def test_real_kr_aug_margin_percentages(client, real_aug):
+    # HCG's S6 CASH&TPA summary (name method): used 1,04,46,684.32 of 2,15,11,386.61 MRP; suggested
+    # 1,82,55,008.42 of 2,93,58,412.45
+    c = _hcg_method_kr()["cash"]
+    assert (c["used_mrp_value"], c["suggested_mrp_value"]) == pytest.approx((21_511_386.61, 29_358_412.45), abs=0.01)
+    assert c["actual_margin"] / c["used_mrp_value"] * 100 == pytest.approx(48.56, abs=0.005)
+    assert c["potential_margin"] / c["suggested_mrp_value"] * 100 == pytest.approx(62.18, abs=0.005)
+    # the dashboard, id method 09-12 (was 21,511,386.61 / 29,358,412.45, 48.56% / 62.18%): KR's credit
+    # lines whose payer id is GOV or not in HCG's payer master leave the cash & TPA figures
     h = get(client, "/spend/cash/overview", Plant=KR, Month=AUG)["headline"]
-    # HCG's S6 CASH&TPA summary: used 1,04,46,684.32 of 2,15,11,386.61 MRP; suggested 1,82,55,008.42 of 2,93,58,412.45
-    assert (h["used_mrp_value"], h["suggested_mrp_value"]) == pytest.approx((21_511_386.61, 29_358_412.45), abs=0.01)
-    assert h["used_margin_pct"] == pytest.approx(48.56, abs=0.005)
-    assert h["suggested_margin_pct"] == pytest.approx(62.18, abs=0.005)
+    assert (h["used_mrp_value"], h["suggested_mrp_value"]) == pytest.approx((16_837_533.28, 21_945_351.59), abs=0.01)
+    assert h["used_margin_pct"] == pytest.approx(h["actual_margin"] / h["used_mrp_value"] * 100, abs=0.005)
+    assert (h["used_margin_pct"], h["suggested_margin_pct"]) == pytest.approx((49.03, 65.62), abs=0.005)
 
 
 @real
@@ -279,7 +300,10 @@ def test_real_kr_aug_cash_items_bifurcation_columns(client, real_aug):
     rows = d["data"]
     assert d["total"] == len(rows)
     bif = [r for r in rows if r["bifurcated"]]
-    assert len(bif) == 41                                               # HCG's KR Aug bifurcated brands
+    assert _hcg_method_kr()["cash"]["bifurcated_brands"] == 41            # HCG's KR Aug bifurcated brands
+    # id method 09-12: was 41 — four of them are billed at KR in Aug only to payer ids that are GOV or
+    # not in HCG's payer master, so they leave the cash & TPA table
+    assert len(bif) == 37
     for r in bif:
         assert r["sharing"] is not None and 0 < r["sharing"] <= 1, r["material"]
         assert r["allowed_qty"] == pytest.approx(r["sharing"] * r["group_qty"], abs=0.002), r["material"]
@@ -288,7 +312,7 @@ def test_real_kr_aug_cash_items_bifurcation_columns(client, real_aug):
         if not r["bifurcated"]:
             assert (r["sharing"], r["group_qty"], r["allowed_qty"], r["excess_qty"]) == (None,) * 4, r["material"]
     # the Total row adds the rows' 2-dp amounts, so it may sit a few paise off the unrounded headline
-    assert d["sums"]["margin_loss"] == pytest.approx(7_808_324.11, abs=1.0)
+    assert d["sums"]["margin_loss"] == pytest.approx(6_145_017.27, abs=1.0)   # id method 09-12: was 7,808,324.11
     assert d["sums"]["excess_qty"] == pytest.approx(sum(r["qty"] for r in bif), abs=0.01)
     # MABTAS and REDITUX 100MG share one molecule group, so both carry its qty (83); a column
     # total would count the group twice, so the table gets none

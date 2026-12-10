@@ -5,7 +5,8 @@
 # blank cost price, amounts that need rounding) and 6 fact_grn lines (three plants, one missing
 # from dim_plant, a receipt dated 31 July but posted in August, a blank expiry date). Each source
 # also carries decoy identifier columns that must never come out. Every expected number below was
-# worked out by hand from these rows (comments show the arithmetic). The last tests read the
+# worked out by hand from these rows (comments show the arithmetic). The region file names KR only
+# (DR is "Not assigned") and the MNC list holds the two cetuximab brands. The last tests read the
 # COMMITTED tables (skipped while a table is missing) and set the export beside the table itself.
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ import pandas as pd
 import pytest
 
 from app.api import exports as E
+from app.api import item_tags
+from app.core import regions
 from app.core import table_query as tq
 from app.core.config import settings
 from app.etl.formulary import config as FC
@@ -54,6 +57,11 @@ SALES = {
     "s7": (JUL, KR, "IP", "CASH", "101001", "FORMULARYR", "A", 12000.0, 15000.0, 3, 3, 0, 0.0),
     "s8": (JUL, DR, "OP", "CASH", "201001", "FORMULARYP", "A", 30.0, 60.0, 20, 2, 0, 0.0),
 }
+# Each payer's group (the payer master's 'Payer Group Mapping'), one per bucket here.
+GROUP_OF = {"CASH": "Cash", "GOV": "ECHS", "CASH(TPA)": "Insurance(Tpa)"}
+# HCG's region file names KR only; HCG's MNC list (material -> group) the two cetuximab brands.
+REGIONS = f"plant,region,source,note\n{KR},Karnataka,test,\n"
+MNC = {"101001": "mnc-other", "101002": "indian-immuno"}
 # Export order: month, hospital, item (then IP/OP, payer, class)
 AUG_ORDER = ["s1", "s2", "s3", "s4", "s6", "s5"]
 ALL_ORDER = ["s7", "s8"] + AUG_ORDER
@@ -103,7 +111,8 @@ def sales_frame(keys=None) -> pd.DataFrame:
         (period, plant, ptype, payer, mat, cls, grp, cost, mrp, qty, lines, blank, blank_mrp) = SALES[key]
         desc, generic, maker, cat = ITEMS[mat]
         rows.append({"period": period, "plant": plant, "hospital": HIS[plant][0], "hospital_name": HIS[plant][1],
-                     "patient_type": ptype, "payer_bucket": payer, "material": mat, "material_desc": desc,
+                     "patient_type": ptype, "payer_bucket": payer, "payer_group": GROUP_OF[payer],
+                     "material": mat, "material_desc": desc,
                      "generic_name": generic, "manufacturer": maker, "category": cat, "formulary_class": cls,
                      "formulary_group": grp, "cost": cost, "mrp": mrp, "qty": float(qty), "lines": lines,
                      "cost_missing_lines": blank, "mrp_cost_missing": blank_mrp, **DECOYS})
@@ -114,6 +123,10 @@ def write_sales(folder: Path, df: pd.DataFrame | None = None) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     df = sales_frame(list(reversed(SALES))) if df is None else df     # stored out of order on purpose
     df.to_parquet(folder / f"{FC.SALES_ITEMS}.parquet", index=False)
+    # PayerGroup= is checked against the payer groups formulary_summary holds (every line): the
+    # build publishes it beside sales_items.
+    pairs = sales_frame()[["payer_bucket", "payer_group"]].drop_duplicates()
+    pairs.to_parquet(folder / f"{FC.SUMMARY}.parquet", index=False)
 
 
 def write_grn(folder: Path, keys=None) -> None:
@@ -143,12 +156,20 @@ def data(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "FORMULARY_DATA_DIR", str(tmp_path / "formulary"))
     monkeypatch.setattr(settings, "CURATED_DIR", str(tmp_path / "curated"))
     monkeypatch.setattr(settings, "REFERENCE_DIR", str(tmp_path / "reference"))
+    monkeypatch.setattr(settings, "PURCHASE_DATA_DIR", str(tmp_path / "purchase"))    # the search: sales only
     write_sales(tmp_path / "formulary")
+    write_mnc(tmp_path / "formulary")
     write_grn(tmp_path / "curated")
     write_hospital_map(tmp_path / "reference")
+    (tmp_path / "reference" / regions.REGION_FILE).write_text(REGIONS)
     E.clear_caches()
     yield tmp_path
     E.clear_caches()
+
+
+def write_mnc(folder: Path) -> None:
+    pd.DataFrame({"material": list(MNC), "mnc_group": list(MNC.values())}).to_parquet(
+        folder / f"{FC.MNC_ITEMS}.parquet", index=False)
 
 
 def get(client, path, **params):
@@ -189,11 +210,25 @@ def test_sales_rows_by_hand(client, data):
     assert d["sums"] == AUG_SUMS
     r = {x: row for x, row in zip(AUG_ORDER, d["data"])}
     assert list(r["s1"]) == [c.field for c in E.SALES_COLUMNS]       # every column, in export order
-    assert (r["s1"]["hospital_name"], r["s1"]["generic_name"], r["s1"]["formulary_class"], r["s1"]["bucket_label"],
-            r["s1"]["margin"], r["s1"]["lines"]) == ("HCG KR, Bangalore", "CETUXIMAB", "FORMULARYR", "Formulary",
-                                                      2000.0, 2)
-    assert [r[k]["bucket_label"] for k in ("s2", "s3", "s4", "s5")] == \
-        ["Out of formulary", "Non-formulary", "Consumables", "Not in Item Master"]
+    assert (r["s1"]["hospital_name"], r["s1"]["generic_name"], r["s1"]["formulary_class"],
+            r["s1"]["formulary_status"], r["s1"]["margin"], r["s1"]["lines"]) == \
+        ("HCG KR, Bangalore", "CETUXIMAB", "FORMULARYR", "Formulary", 2000.0, 2)
+    # the dashboards' Status chip words; a consumable has no formulary status
+    assert [r[k]["formulary_status"] for k in ("s2", "s3", "s4", "s5")] == \
+        ["Out of formulary", "Non-formulary", item_tags.NO_STATUS_LABEL, "Not in master"]
+    # the Material chip's words, the region file's region (DR is not in it), HCG's MNC list
+    assert [r[k]["material_type"] for k in AUG_ORDER] == ["Onco", "Onco", "Non-Onco", "Consumables", "Onco",
+                                                           "Non-Onco"]
+    assert [r[k]["region"] for k in AUG_ORDER] == ["Karnataka"] * 4 + [regions.NOT_ASSIGNED] * 2
+    assert [r[k]["mnc_group"] for k in AUG_ORDER] == ["MNC non-immunotherapy", "Indian immunotherapy",
+                                                       "Not on MNC list", "Not on MNC list",
+                                                       "MNC non-immunotherapy", "Not on MNC list"]
+    # margin % = margin / MRP: 2,000 / 10,000; 1,500 / 4,500; 30 / 50; 120.50 / 120.50 (no cost);
+    # 1,000 / 5,000; 15.01 / 25.01 = 60.016
+    assert [r[k]["margin_pct"] for k in AUG_ORDER] == [20.0, 33.33, 60.0, 100.0, 20.0, 60.02]
+    assert "margin_pct" not in d["sums"]                              # a ratio is never summed
+    # a summary per item: no payer id or name (they would add ~44% rows at item grain)
+    assert not {"payer_id", "payer_name"} & set(r["s1"])
     # the consumable: cost 0 for its blank cost price, its MRP beside it
     assert (r["s4"]["cost"], r["s4"]["margin"], r["s4"]["cost_missing_lines"], r["s4"]["mrp_cost_missing"],
             r["s4"]["generic_name"]) == (0.0, 120.5, 1, 120.5, None)
@@ -226,20 +261,28 @@ def test_sales_scope_and_facets(client, data):
     assert ids(d["data"]) == ["s1"]
     d = sales(client, facets=1)
     assert facet(d, "patient_type") == [("IP", 4), ("OP", 2)]
-    assert facet(d, "category") == [("Onco Drugs", 3), ("Other Drugs", 2), ("Consumables", 1)]
-    assert facet(d, "bucket_label") == [("Formulary", 2), ("Consumables", 1), ("Non-formulary", 1),
-                                        ("Not in Item Master", 1), ("Out of formulary", 1)]
+    assert facet(d, "material_type") == [("Onco", 3), ("Non-Onco", 2), ("Consumables", 1)]
+    assert facet(d, "formulary_status") == [("Formulary", 2), (item_tags.NO_STATUS_LABEL, 1), ("Non-formulary", 1),
+                                            ("Not in master", 1), ("Out of formulary", 1)]
+    assert facet(d, "region") == [("Karnataka", 4), (regions.NOT_ASSIGNED, 2)]
+    assert facet(d, "mnc_group") == [("Not on MNC list", 3), ("MNC non-immunotherapy", 2),
+                                     ("Indian immunotherapy", 1)]
     assert facet(d, "payer_bucket") == [("CASH", 3), ("CASH(TPA)", 1), ("GOV", 2)]
     assert facet(d, "plant") == [(DR, 2), (KR, 4)]                   # by name: HCG DR before HCG KR
     assert facet(d, "period") == [(AUG, 6)]
     assert scope(sales(client, Month="ALL", facets=1))["Month"] == "ALL"
     assert scope(sales(client, Month=f"{JUL},{AUG}", facets=1))["Month"] == "ALL"   # every month = ALL
     # a facet narrows the rows and the sums, and keeps its own options
-    d = get(client, "/export/sales", facets=1, **{"f.bucket_label": "Formulary"})
+    d = get(client, "/export/sales", facets=1, **{"f.formulary_status": "Formulary"})
     assert ids(d["data"]) == ["s1", "s6"]
     assert (d["sums"]["cost"], d["sums"]["mrp"], d["sums"]["margin"], d["sums"]["lines"]) == \
         (12000.0, 15000.0, 3000.0, 3)
-    assert len(facet(d, "bucket_label")) == 5 and facet(d, "patient_type") == [("IP", 2)]
+    assert len(facet(d, "formulary_status")) == 5 and facet(d, "patient_type") == [("IP", 2)]
+    # the region, MNC group and material type narrow the rows as the dashboards' chips do
+    assert ids(get(client, "/export/sales", **{"f.region": regions.NOT_ASSIGNED})["data"]) == ["s6", "s5"]
+    d = get(client, "/export/sales", **{"f.mnc_group": ["MNC non-immunotherapy", "Indian immunotherapy"]})
+    assert ids(d["data"]) == ["s1", "s2", "s6"] and d["sums"]["cost"] == 15000.0     # 8,000 + 3,000 + 4,000
+    assert ids(get(client, "/export/sales", **{"f.material_type": "Non-Onco"})["data"]) == ["s3", "s5"]
 
 
 def test_sales_empty_selections_are_empty_tables(client, data):
@@ -272,10 +315,25 @@ def test_sales_paging_search_sort_and_projection(client, data):
     assert pages[0]["sums"] == AUG_SUMS                                      # sums are not projected away
     d = sales(client, sort_field="mrp", sort_order="desc")
     assert ids(d["data"]) == ["s1", "s6", "s2", "s4", "s3", "s5"]
-    # categories sort alphabetically; ties keep the export order
-    assert ids(sales(client, sort_field="category")["data"]) == ["s4", "s1", "s2", "s6", "s3", "s5"]
+    # material types sort alphabetically (Consumables, Non-Onco, Onco); ties keep the export order
+    assert ids(sales(client, sort_field="material_type")["data"]) == ["s4", "s3", "s5", "s1", "s2", "s6"]
+    assert ids(sales(client, sort_field="margin_pct", sort_order="desc")["data"]) == ["s4", "s5", "s3", "s2", "s1",
+                                                                                      "s6"]
     d = sales(client, global_filter="para", search_fields="material_desc,generic_name")
     assert ids(d["data"]) == ["s3", "s5"] and d["sums"]["mrp"] == 75.01
+
+
+def test_sales_payer_group_and_item_search(client, data):
+    d = sales(client, PayerGroup="GOV:echs", facets=1)
+    assert ids(d["data"]) == ["s2", "s6"] and {r["payer_group"] for r in d["data"]} == {"ECHS"}
+    assert scope(d)["PayerGroup"] == "GOV:echs"
+    assert facet(sales(client, facets=1), "payer_group") == [("Cash", 3), ("ECHS", 2), ("Insurance(Tpa)", 1)]
+    assert ids(sales(client, Payer="CASH,GOV", PayerGroup="GOV:echs")["data"]) == ["s1", "s2", "s4", "s6", "s5"]
+    assert ids(sales(client, Generic="paracetamol")["data"]) == ["s3", "s5"]
+    assert ids(sales(client, Manufacturer="MERCK|INTAS", Item="101002")["data"]) == ["s2"]
+    assert client.get("/export/sales", params={"PayerGroup": "GOV:cghs"}).status_code == 400
+    g = grn(client, Generic="CETUXIMAB")
+    assert {r["material"] for r in g["data"]} == {"101001", "101002"}
 
 
 def test_sales_without_blank_cost_columns(client, data):
@@ -285,6 +343,33 @@ def test_sales_without_blank_cost_columns(client, data):
     assert "cost_missing_lines" not in d["data"][0] and "mrp_cost_missing" not in d["sums"]
     cols = [c["field"] for c in get(client, "/export/meta")["datasets"][0]["columns"]]
     assert cols == [c.field for c in E.SALES_COLUMNS if c.field not in E.SALES_OPTIONAL]
+
+
+def test_sales_mnc_group_waits_for_the_mnc_list(client, data):
+    # before HCG's MNC list is built the column is left out, and meta says why
+    (data / "formulary" / f"{FC.MNC_ITEMS}.parquet").unlink()
+    d = sales(client)
+    assert "mnc_group" not in d["data"][0]
+    assert "mnc_group" not in {f["field"] for f in sales(client, facets=1)["facets"]}
+    s = get(client, "/export/meta")["datasets"][0]
+    assert "mnc_group" not in [c["field"] for c in s["columns"]] and item_tags.MNC_NOT_BUILT in s["note"]
+    # building the list brings it back without a restart
+    write_mnc(data / "formulary")
+    assert sales(client)["data"][0]["mnc_group"] == "MNC non-immunotherapy"
+
+
+def test_sales_region_follows_an_edited_region_file(client, data):
+    assert {r["region"] for r in sales(client, Plant=DR)["data"]} == {regions.NOT_ASSIGNED}
+    (data / "reference" / regions.REGION_FILE).write_text(f"{REGIONS}{DR},Karnataka,test,\n")
+    assert {r["region"] for r in sales(client, Plant=DR)["data"]} == {"Karnataka"}
+    m = get(client, "/export/meta")
+    assert m["datasets"][0]["rows"] == 8                # the meta is rebuilt with it, not stale
+
+
+def test_sales_margin_pct_is_blank_without_mrp(client, data):
+    write_sales(data / "formulary", sales_frame(["s4"]).assign(mrp=0.0, mrp_cost_missing=0.0))
+    (row,) = sales(client)["data"]
+    assert (row["mrp"], row["margin"], row["margin_pct"]) == (0.0, 0.0, None)
 
 
 def test_sales_table_missing_a_column_is_a_clear_503(client, data):
@@ -400,8 +485,22 @@ def test_meta_lists_both_datasets(client, data):
     kinds = {c["field"]: c["kind"] for c in s["columns"] + g["columns"]}
     assert (kinds["mrp"], kinds["qty"], kinds["material"], kinds["gr_date"], kinds["tax_pct"]) == \
         ("inr", "num", "text", "date", "num")
-    assert {c["kind"] for c in s["columns"] + g["columns"]} <= {"inr", "num", "text", "date"}
-    assert s["params"] == ["Plant", "Month", "Type", "Segment", "Payer"] and g["params"] == ["Plant", "Month"]
+    assert {c["kind"] for c in s["columns"] + g["columns"]} <= {"inr", "num", "pct", "text", "date"}
+    assert kinds["margin_pct"] == "pct"
+    # the plain headers a file carries, and the line above them: a monthly summary, not bill by bill
+    labels = {c["field"]: c["label"] for c in s["columns"]}
+    assert (labels["region"], labels["payer_group"], labels["mnc_group"], labels["material_type"],
+            labels["formulary_status"], labels["margin"], labels["margin_pct"]) == \
+        ("Region", "Payer group", "MNC group", "Material type", "Formulary status", "Margin (MRP − cost)", "Margin %")
+    assert (s["csv_note"], g["csv_note"]) == (E.CSV_NOTE_SALES, E.CSV_NOTE_GRN)
+    assert "monthly summary per item" in s["csv_note"] and "not bill by bill" in s["csv_note"]
+    assert "not bill by bill" in s["note"]
+    assert s["params"] == ["Plant", "Month", "Type", "Segment", "Payer", "PayerGroup", "Item", "Manufacturer",
+                           "Generic"]
+    assert g["params"] == ["Plant", "Month", "Item", "Manufacturer", "Generic"]
+    assert s["options"]["Payer"] == ["CASH", "CASH(TPA)", "GOV"]
+    # one group per bucket here, so no bucket offers a group to pick
+    assert s["options"]["PayerGroup"] == []
     assert [x["key"] for x in s["options"]["Segment"]] == ["onco", "non-onco", "consumables"]
     assert s["source"] and g["source"] and s["note"] and g["note"]
     assert any("No patient, bill, invoice, GR or PO numbers" in n for n in m["notes"])
@@ -443,6 +542,16 @@ def test_no_export_carries_an_identifier(client, data):
     assert "patient_type" in names and "po_date" in names
     assert not [n for n in names if IDENTIFIER.search(n)]
     assert not [c.field for c in E.SALES_COLUMNS + E.GRN_COLUMNS if IDENTIFIER.search(c.field)]
+    # nor does the sales export carry a column the formulary build may never publish (patient, bill,
+    # batch, sale date, the HIS payer id). GRN's expiry date is a receipt's, so the list is the sales'.
+    squash = lambda n: n.upper().replace("_", "")                       # noqa: E731
+    forbidden = {squash(f) for f in FC.FORBIDDEN_COLUMNS}
+    sales_names = {c.field for c in E.SALES_COLUMNS} | set(E.SALES_READ) | set(E._sales().frame.columns)
+    assert not [n for n in sales_names if squash(n) in forbidden]
+    # asking for a decoy by name (the CSV export's fields=) brings back nothing of it
+    for path in ("/export/sales", "/export/grn"):
+        d = get(client, path, fields=",".join(["material", *DECOYS]))
+        assert d["data"] and all(list(r) == ["material"] for r in d["data"]), path
 
 
 def test_exports_need_a_login(anon_client, data):
@@ -506,4 +615,27 @@ def test_real_sales_rows_equal_the_table(client):
     assert sales(client, Month="ALL", page_size=1)["total"] == len(t)
     m = get(client, "/export/meta")["datasets"][0]
     assert m["rows_by_month"][AUG] == len(aug) and m["rows"] == len(t)
+    E.clear_caches()
+
+
+def test_real_sales_tags_cover_every_row(client):
+    p = Path(settings.FORMULARY_DATA_DIR) / f"{FC.SALES_ITEMS}.parquet"
+    _real(p)
+    d = sales(client, Month=AUG, page_size=1, facets=1)
+    if not d["total"]:
+        pytest.skip("sales_items holds no Aug-26")
+    counts = {f["field"]: dict((v["value"], v["count"]) for v in f["values"]) for f in d["facets"]}
+    # every row has a region, a material type and a formulary status: the facets add up to the rows
+    for field in ("region", "material_type", "formulary_status", "payer_group"):
+        assert sum(counts[field].values()) == d["total"], field
+    assert set(counts["region"]) <= set(regions.known_regions())
+    assert set(counts["material_type"]) <= set(E.MATERIAL_TYPE_OF_CATEGORY.values())
+    if item_tags.mnc_built():
+        # Overall MNC products (the whole list) is the three groups together
+        assert sum(counts["mnc_group"].values()) == d["total"]
+        overall = get(client, "/export/sales", Month=AUG, page_size=1,
+                      **{"f.mnc_group": list(item_tags.MNC_GROUPS.values())})
+        parts = [get(client, "/export/sales", Month=AUG, page_size=1, **{"f.mnc_group": g})["sums"]["cost"]
+                 for g in item_tags.MNC_GROUPS.values()]
+        assert overall["sums"]["cost"] == pytest.approx(sum(parts), abs=0.05)
     E.clear_caches()

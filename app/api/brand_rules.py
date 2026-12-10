@@ -32,6 +32,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api import formulary as F
+from app.api import line_filters as LF
 from app.api import spend as S
 from app.core import table_query as tq
 
@@ -145,12 +146,16 @@ def _alternative(info: pd.DataFrame, rule: dict) -> pd.DataFrame:
     return pd.DataFrame({"material": info["material"], "alternative": info.apply(one, axis=1)})
 
 
-def _scope(Plant, Month, Type, Segment, Category, *, Region=None, FY=None, Status=None, Mnc=None) -> tuple:
+def _scope(Plant, Month, Type, Segment, Category, *, Region=None, FY=None, Status=None, Mnc=None,
+           PayerGroup=None, Item=None, Manufacturer=None, Generic=None) -> tuple:
     """(scope, not applied): the rules set their own payers and classes, so Payer is not taken,
-    and Status and Mnc are validated and reported as not applied (formulary.WHY_*_RULES)."""
+    and Status, Mnc, PayerGroup and the item search are validated and reported as not applied
+    (formulary.WHY_*_RULES, line_filters.WHY_*_RULES)."""
     _rules()                                         # 503 before anything else when not built
-    sc = F._scope(Plant, Month, Type, Segment, Category, None, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
-    return F._not_applying(sc, Status=F.WHY_STATUS_RULES, Mnc=F.WHY_MNC_RULES)
+    sc = F._scope(Plant, Month, Type, Segment, Category, None, Region=Region, FY=FY, Status=Status, Mnc=Mnc,
+                  PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
+    return F._not_applying(sc, Status=F.WHY_STATUS_RULES, Mnc=F.WHY_MNC_RULES,
+                           PayerGroup=LF.WHY_PAYER_GROUP_RULES, Search=LF.WHY_SEARCH_RULES)
 
 
 def _rule_meta(r: dict) -> dict:
@@ -165,8 +170,10 @@ def _rule_meta(r: dict) -> dict:
 def rules_overview(Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                    Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
                    Region: str = Query(None), FY: str = Query(None), Status: str = Query(None),
-                   Mnc: str = Query(None)):
-    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
+                   Mnc: str = Query(None), PayerGroup: str = Query(None),
+                   Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc,
+                    PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
     rule = _rule_arg(Measure, _rules())
     return _overview_cached(sc, na, rule["measure"], _version())
 
@@ -278,8 +285,10 @@ def _finish_items(r: pd.DataFrame, rule: dict, version: tuple) -> pd.DataFrame:
 def rules_items(request: Request, Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                 Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
                 Doctor: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                Status: str = Query(None), Mnc: str = Query(None)):
-    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
+                Status: str = Query(None), Mnc: str = Query(None), PayerGroup: str = Query(None),
+                   Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc,
+                    PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
     doctor = F._str(Doctor)
     rule = _rule_arg(Measure, _rules(), need_doctor=bool(doctor))
     chips = (_measure_chip(rule), *([tq.chip("Doctor", "Doctor", doctor)] if doctor else []))
@@ -316,8 +325,10 @@ DOCTOR_COLUMNS = ["doctor_id", "doctor_name", "plant", "hospital_name", "brands"
 def rules_doctors(request: Request, Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                   Segment: str = Query(None), Category: str = Query(None), Measure: str = Query(None),
                   Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                  Status: str = Query(None), Mnc: str = Query(None)):
-    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc)
+                  Status: str = Query(None), Mnc: str = Query(None), PayerGroup: str = Query(None),
+                   Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc, na = _scope(Plant, Month, Type, Segment, Category, Region=Region, FY=FY, Status=Status, Mnc=Mnc,
+                    PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
     rule = _rule_arg(Measure, _rules(), need_doctor=True)
     material = F._code(Material)
     chips = (_measure_chip(rule), *([tq.chip("Material", "Item", material)] if material else []))

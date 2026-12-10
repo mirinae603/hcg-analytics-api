@@ -49,9 +49,17 @@ def test_consumption_by_formulary_status():
 def test_mnc_measures():
     d = FC.formulary_mnc(Month=AUG)
     m = {x["key"]: x["amount"] for x in d["measures"]}
-    assert m == {"mnc-immuno": near(179_878_040.89), "indian-immuno": near(75_265_402.77),
-                 "immuno-all": near(255_143_443.66), "mnc-excl-immuno": near(69_321_813.32),
-                 "mnc-incl-immuno": near(249_199_854.21)}
+    # HCG 09-12: "overall is 100; within that split" — Overall MNC products is the whole list
+    assert m == {"overall-mnc": near(324_465_256.98), "mnc-immuno": near(179_878_040.89),
+                 "indian-immuno": near(75_265_402.77), "immuno-all": near(255_143_443.66),
+                 "mnc-other": near(69_321_813.32)}
+    assert m["overall-mnc"] == near(m["mnc-immuno"] + m["indian-immuno"] + m["mnc-other"])
+    assert [x["key"] for x in d["measures"]] == ["overall-mnc", "mnc-immuno", "indian-immuno", "immuno-all",
+                                                 "mnc-other"]
+    # Mnc= takes the preset and expands it to its groups
+    preset = FC.formulary_mnc(Month=AUG, Mnc="overall-mnc")
+    assert preset["scope"]["mnc"] == ["mnc-immuno", "indian-immuno", "mnc-other"]
+    assert preset["total"]["amount"] == near(324_465_256.98)
     g = {x["key"]: x["amount"] for x in d["groups"]}
     assert g["not-listed"] == near(232_183_275.42)
     assert sum(g.values()) == near(556_648_532.40)

@@ -139,6 +139,19 @@ The OOF master, the Spend Analysis Main Sheet and the Payer Master stay as they 
 If HCG sends an updated one, replace the file. A new hospital code needs a row in
 `app/data/reference/hospital_map.csv` (the formulary build stops and names it).
 
+Payers (from 09-12-2026). The payer master is HCG's 'Customer VS Agreement ... Payer Master' workbook
+(one `*Payer Master*` file in the dashboard folder). Its sheets are found by their headers: the id
+sheet (Unit Code, CUSTOMERID, AGREEMENTID, CUSTOMERNAME, Payer Group Mapping, Payer Category Type) and
+HCG's old name sheet ('Final after Discussion'). A sales month whose workbook carries PAYER1ID (on the
+WS sheet, or on its Raw line sheet, taken by row position after a check of every row) is matched by
+payer id at its unit — customer, then agreement; never by name. A month without PAYER1ID (Jun/Jul-26)
+is matched by name as before (`payer_overrides.csv`), and its payers carry no group. Credit bills
+whose id is not in the master are a visible bucket, Not in payer master, listed per unit in the
+validation report (`payers.not_in_master`) for HCG to follow up. A customer the master lists under
+both CASH(TPA) and GOV needs a row in `app/data/reference/payer_category_choices.csv` (else it is
+Not in payer master, with a warning). The line cache records its reader version: after this change
+rebuild with `python -m app.etl.formulary` (not `--from-cache`), then `python -m app.etl.spend`.
+
 Naming rules (tested on the real readers):
 - The month is read from the file name for sales, Item Master and MIS files: 'Sep 26', 'Sep26',
   'Sept-26', 'September 2026' and 'September 2026_Updated' all read as 2026-09. "SEP'26",
@@ -557,7 +570,11 @@ Chats written before the switch were on the old container disk and cannot be rec
   carries `buckets`, the unit split by formulary bucket with IP and OP beside, adding up to the row)
   · `GET /executive/overview` (one screen; every figure comes from its own section's handler)
 - `GET /export/meta|sales|grn` (the sales lines and the GRN lines for download; no patient, bill, GR or
-  PO number)
+  PO number). The sales export is a monthly summary per item (sales_items), never bill by bill (decided
+  09-12: no line-level dump, no raw data on Azure): it carries region, payer group, MNC group, material
+  type, formulary status, margin and margin %, but no payer id or name (+44% rows at item grain; the
+  payers per unit are in `/formulary/payers`). Each dataset's `csv_note` is the line the UI writes above
+  a file's header row.
 - Paging on every `{data,total}` list: `page` from 0 and `page_size` from 1 (default 25); anything else
   is a 400, never a silently shorter or longer page. The lists the Export CSV pages through take at most
   **5,000** rows a page (`table_query.EXPORT_MAX_PAGE`, the UI's `EXPORT_PAGE` and the AI's `ALL_ROWS`:

@@ -1,10 +1,12 @@
-"""HCG's Item Master and Payer Master, and our two committed reference files
-(hospital_map.csv, payer_overrides.csv)."""
+"""HCG's Item Master and payer master, and our committed reference files (hospital_map.csv,
+payer_overrides.csv, payer_category_choices.csv, brand_rules.csv)."""
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from app.etl.formulary import classify as K
 from app.etl.formulary import config as C
@@ -155,47 +157,207 @@ def load_brand_rules(ref_dir=None) -> list:
     return out
 
 
+@dataclass(frozen=True)
+class PayerEntry:
+    """One payer of the id sheet: a customer (all its rows at one unit) or one agreement row."""
+    customer_id: str
+    agreement_id: Optional[str]     # None on a customer-level entry
+    plant: str
+    name: str                       # CUSTOMERNAME (the customer's most frequent spelling)
+    group: str                      # 'Payer Group Mapping', whitespace-collapsed
+    bucket: Optional[str]           # CASH(TPA) / GOV; None: '#N/A' only, or two categories unchosen
+    categories: frozenset           # the categories its rows carry, '#N/A' left out
+
+
 @dataclass
-class PayerMaster:
+class PayerBook:
+    """HCG's payer master: the id sheet keyed (unit, id), and the name sheet of the name method."""
     path: Path
-    rows: int
-    bucket_column: str
-    names: dict                     # normalised CUSTOMERNAME -> bucket of its first row
-    conflicts: list                 # names whose rows map to more than one bucket
+    id_sheet: str
+    name_sheet: Optional[str]
+    rows: int                       # id-sheet rows read
+    customers: dict                 # (plant, customer_id) -> PayerEntry
+    agreements: dict                # (plant, agreement_id) -> PayerEntry (that row's own category)
+    names: dict                     # name sheet: normalised CUSTOMERNAME -> bucket of its first row
+    conflicts: list                 # name sheet: names whose rows map to more than one bucket
+    name_rows: int = 0              # name-sheet rows read
+    bucket_column: Optional[str] = None     # the name sheet's 'Final after Discussion ...' header
+    report: dict = field(default_factory=dict)
 
 
-def load_payer_master(path) -> PayerMaster:
-    """Sheet1; row 1 holds marker cells, the header is the row containing CUSTOMERNAME.
-    Bucket = the one column whose header starts with 'Final after Discussion' (its date
-    suffix will change with the next master)."""
-    path = Path(path)
-    with X.Workbook(path) as wb:
-        sheet = C.PAYER_MASTER_SHEET if C.PAYER_MASTER_SHEET in wb.sheet_names else wb.sheet_names[0]
-        rows = wb.rows(sheet)
-        _, hdr = X.find_header(rows, ["CUSTOMERNAME"])
-        if hdr is None:
-            raise BuildError(f"{path.name}: no header row with CUSTOMERNAME")
-        cols = [i for i, h in enumerate(hdr) if h.startswith(C.PAYER_BUCKET_PREFIX)]
-        if len(cols) != 1:
-            raise BuildError(f"{path.name}: expected exactly one column starting with "
-                             f"'Final after Discussion', found {len(cols)}")
-        i_name, i_b = hdr.index("CUSTOMERNAME"), cols[0]
-        pairs, n = [], 0
-        for r in rows:
-            nm = r[i_name] if r and i_name < len(r) else None
-            if X.text(nm) is None:
-                continue
-            raw_b = r[i_b] if i_b < len(r) else None
-            b = K.norm_bucket(raw_b)
-            if b is None and X.text(raw_b) is not None:
-                raise BuildError(f"{path.name}: unknown bucket {raw_b!r} for payer {nm!r}")
-            pairs.append((nm, b))
-            n += 1
+def _payer_sheets(wb, path: Path) -> tuple:
+    """(id sheet, its header row, header; name sheet or None, its header row, header), found by
+    header: exactly one sheet must hold every PAYER_ID_HEADERS column; the name sheet holds
+    PAYER_NAME_HEADERS and one 'Final after Discussion' column."""
+    ids, names = [], []
+    for sh in wb.sheet_names:
+        i, hdr = X.find_header(wb.rows(sh), list(C.PAYER_ID_HEADERS.values()))
+        if hdr is not None:
+            ids.append((sh, i, hdr))
+            continue
+        i, hdr = X.find_header(wb.rows(sh), list(C.PAYER_NAME_HEADERS))
+        if hdr is not None and any(h.startswith(C.PAYER_BUCKET_PREFIX) for h in hdr):
+            names.append((sh, i, hdr))
+    if len(ids) != 1:
+        raise BuildError(f"{path.name}: expected exactly one sheet with {', '.join(C.PAYER_ID_HEADERS.values())}, "
+                         f"found {[s for s, _, _ in ids] or 'none'} among {wb.sheet_names}")
+    if len(names) > 1:
+        raise BuildError(f"{path.name}: more than one payer name sheet ('Final after Discussion'): "
+                         f"{[s for s, _, _ in names]}")
+    return ids[0], (names[0] if names else (None, None, None))
+
+
+def _name_sheet(rows, hdr: list, path: Path) -> tuple:
+    """HCG's name method on the name sheet: (names, conflicts, rows read, bucket column)."""
+    cols = [i for i, h in enumerate(hdr) if h.startswith(C.PAYER_BUCKET_PREFIX)]
+    if len(cols) != 1:
+        raise BuildError(f"{path.name}: expected exactly one column starting with "
+                         f"'Final after Discussion', found {len(cols)}")
+    i_name, i_b = hdr.index("CUSTOMERNAME"), cols[0]
+    pairs, n = [], 0
+    for r in rows:
+        nm = r[i_name] if r and i_name < len(r) else None
+        if X.text(nm) is None:
+            continue
+        raw_b = r[i_b] if i_b < len(r) else None
+        b = K.norm_bucket(raw_b)
+        if b is None and X.text(raw_b) is not None:
+            raise BuildError(f"{path.name}: unknown bucket {raw_b!r} for payer {nm!r}")
+        pairs.append((nm, b))
+        n += 1
     names, conflicts = K.first_row_buckets(pairs)
     if not names:
-        raise BuildError(f"{path.name}: the Payer Master read 0 payer rows")
-    return PayerMaster(path=path, rows=n, bucket_column=hdr[i_b], names=names,
-                       conflicts=sorted(conflicts, key=lambda c: c["name"]))
+        raise BuildError(f"{path.name}: the payer name sheet read 0 payer rows")
+    return names, sorted(conflicts, key=lambda c: c["name"]), n, hdr[i_b]
+
+
+def _most_frequent(values) -> str:
+    """The most frequent value (ties: alphabetical)."""
+    return sorted(Counter(values).items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+
+
+def load_payer_book(path, choices: Optional[dict] = None) -> PayerBook:
+    """HCG's payer master workbook. The id sheet's rows: Unit Code (HCG's 'Nill' rows, units
+    outside the dashboard, are counted and skipped), CUSTOMERID, AGREEMENTID, CUSTOMERNAME,
+    'Payer Group Mapping' and 'Payer Category Type' (CASH(TPA), GOV, or HCG's one '#N/A').
+
+    A customer is keyed (unit, CUSTOMERID) with its one group (two groups stop the build) and
+    its bucket: its one category; for a customer under both CASH(TPA) and GOV, its row in
+    payer_category_choices.csv (`choices`, (unit, customer id) -> bucket), else None (reported);
+    None also for a customer whose rows all say '#N/A'. An agreement is keyed (unit,
+    AGREEMENTID) with its own row's category and group. Ids are never keyed across units."""
+    path = Path(path)
+    choices = choices or {}
+    with X.Workbook(path) as wb:
+        (id_sheet, id_row, hdr), (name_sheet, name_row, name_hdr) = _payer_sheets(wb, path)
+        col = {k: hdr.index(h) for k, h in C.PAYER_ID_HEADERS.items()}
+        width = max(col.values()) + 1
+        seen, rows, nill, duplicates = set(), [], 0, 0
+        it = wb.rows(id_sheet)
+        for _ in range(id_row + 1):
+            next(it)
+        for n, r in enumerate(it, start=id_row + 2):
+            if not r or all(X.text(v) is None for v in r):
+                continue
+            r = list(r) + [None] * (width - len(r))
+            plant = (X.text(r[col["unit"]]) or "").upper()
+            if not plant or plant in C.PAYER_UNIT_NONE:
+                nill += 1
+                continue
+            cid, aid = X.code(r[col["customer_id"]]), X.code(r[col["agreement_id"]])
+            if cid is None:
+                raise BuildError(f"{path.name} sheet {id_sheet!r} row {n}: no CUSTOMERID")
+            try:
+                category = K.norm_category(r[col["category"]])
+            except ValueError as e:
+                raise BuildError(f"{path.name} sheet {id_sheet!r} row {n}: {e}") from None
+            group = K.norm_group(r[col["group"]])
+            if group is None:
+                raise BuildError(f"{path.name} sheet {id_sheet!r} row {n}: no Payer Group Mapping")
+            row = (plant, cid, aid, X.text(r[col["customer_name"]]) or cid, group, category)
+            if row in seen:
+                duplicates += 1
+                continue
+            seen.add(row)
+            rows.append(row)
+        if name_sheet is not None:
+            it = wb.rows(name_sheet)
+            for _ in range(name_row + 1):
+                next(it)
+            names, conflicts, name_rows, bucket_column = _name_sheet(it, name_hdr, path)
+        else:
+            names, conflicts, name_rows, bucket_column = {}, [], 0, None
+    if not rows:
+        raise BuildError(f"{path.name}: the payer master's id sheet {id_sheet!r} read 0 rows")
+
+    by_customer: dict = {}
+    for row in rows:
+        by_customer.setdefault(row[:2], []).append(row)
+    customers, dual, category_na = {}, [], []
+    for (plant, cid), rs in by_customer.items():
+        groups = {r[4] for r in rs}
+        if len(groups) > 1:
+            raise BuildError(f"{path.name}: customer {cid} at {plant} has two payer groups {sorted(groups)}")
+        name = _most_frequent(r[3] for r in rs)
+        cats = frozenset(r[5] for r in rs if r[5] is not None)
+        if len(cats) == 1:
+            bucket = next(iter(cats))
+        elif len(cats) > 1:
+            bucket = choices.get((plant, cid))
+            dual.append({"plant": plant, "customer_id": cid, "name": name, "categories": sorted(cats),
+                         "choice": bucket})
+        else:
+            bucket = None
+            category_na.append({"plant": plant, "customer_id": cid, "name": name, "group": rs[0][4]})
+        customers[(plant, cid)] = PayerEntry(cid, None, plant, name, rs[0][4], bucket, cats)
+    agreements: dict = {}
+    for plant, cid, aid, name, group, category in rows:
+        if aid is None:
+            continue
+        old = agreements.get((plant, aid))
+        if old is not None and (old.bucket != category or old.group != group):
+            raise BuildError(f"{path.name}: agreement {aid} at {plant} is listed twice with different "
+                             f"categories or groups")
+        cats = frozenset({category} - {None})
+        agreements[(plant, aid)] = PayerEntry(cid, aid, plant, customers[(plant, cid)].name, group, category, cats)
+    customer_ids = {cid for _, cid in customers}
+    report = {
+        "duplicates": duplicates, "nill_rows": nill,
+        "na_rows": sum(1 for r in rows if r[5] is None),
+        "category_na": sorted(category_na, key=lambda c: (c["plant"], c["customer_id"])),
+        "dual_category": sorted(dual, key=lambda c: (c["plant"], c["customer_id"])),
+        "id_overlap": len(customer_ids & {aid for _, aid in agreements}),
+        "groups": [{"bucket": b, "group": g, "customers": n} for (b, g), n in
+                   sorted(Counter((e.bucket or K.NOT_IN_PAYER_MASTER, e.group) for e in customers.values()).items())],
+        "choices_not_needed": sorted(f"{p}:{c}" for p, c in choices if (p, c) not in
+                                     {(d["plant"], d["customer_id"]) for d in dual}),
+    }
+    return PayerBook(path=path, id_sheet=id_sheet, name_sheet=name_sheet, rows=len(rows) + duplicates,
+                     customers=customers, agreements=agreements, names=names, conflicts=conflicts,
+                     name_rows=name_rows, bucket_column=bucket_column, report=report)
+
+
+def load_payer_category_choices(ref_dir=None) -> dict:
+    """payer_category_choices.csv -> {(unit code, customer id): bucket}: the category of a
+    customer the payer master lists under both CASH(TPA) and GOV. A credit customer, so CASH is
+    not a choice. A missing file means no choice (such customers go to NOT IN PAYER MASTER)."""
+    path = C.reference_dir(ref_dir) / C.PAYER_CATEGORY_CHOICES_FILE
+    if not path.exists():
+        return {}
+    out: dict = {}
+    allowed = [b for b in K.PAYER_BUCKETS if b != K.CASH]
+    with open(path, newline="", encoding="utf-8") as f:
+        for n, row in enumerate(csv.DictReader(f), start=2):
+            plant = (row.get("unit_code") or "").strip().upper()
+            cid = K.norm_code((row.get("customer_id") or "").strip())
+            bucket = K.norm_bucket(row.get("bucket"))
+            if not plant or not cid or bucket not in allowed or not (row.get("source") or "").strip():
+                raise BuildError(f"{path.name} line {n}: needs unit_code, customer_id, a bucket in "
+                                 f"{', '.join(allowed)} and a source")
+            if (plant, cid) in out:
+                raise BuildError(f"{path.name} line {n}: {plant} customer {cid} is listed twice")
+            out[(plant, cid)] = bucket
+    return out
 
 
 def load_payer_overrides(ref_dir=None) -> dict:

@@ -15,6 +15,10 @@ settings.FORMULARY_DATA_DIR (line-level sales never reach the repo or this proce
     GET /formulary/items          -> {data,total} items of one formulary group; with
                                      Doctor=, one doctor's items
     GET /formulary/scheme/items   -> {data,total} GOV-billed restricted / preferred brands
+    GET /formulary/payers         -> {data,total,sums} the payer drill-down: per payer group
+                                     (Level=group) or per payer (Level=payer, the default) of a
+                                     bucket (Bucket=), every line, the payers not in HCG's payer
+                                     master listed for the units to follow up
     GET /formulary/validation     -> the build's validation report (admin only)
 
 Compliance = Formulary (A) / (Formulary (A) + Out of Formulary (B)) on drug cost. Non
@@ -34,8 +38,11 @@ Status=, where any pick means drug lines only (consumables have no status). FY= 
 Indian financial years (April to March); Region= follows app/data/reference/plant_region.csv.
 Status= (formulary status) and Mnc= (HCG's MNC list) apply to item-level views only: the
 compliance figures are always Formulary ÷ (Formulary + Out of formulary), and are kept per unit
-and month, not per item. An endpoint that does not apply a filter still validates it and says
-so in scope.not_applied (and its notes), never silently.
+and month, not per item. So do the item search's Item=, Manufacturer= and Generic= (app/api/
+line_filters.py). Payer= picks payer buckets (CASH, CASH(TPA), GOV and NOT IN PAYER MASTER: credit
+bills whose payer id is not in HCG's payer master) and PayerGroup= narrows them per bucket. An
+endpoint that does not apply a filter still validates it and says so in scope.not_applied (and its
+notes), never silently.
 
 The list endpoints also return `sums` (data_access.paginate) over the filtered rows, so every
 share column has its amount on screen, and take the shared table filters (app.core.table_query:
@@ -55,17 +62,24 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.api import item_tags
+from app.api import item_search, item_tags
+from app.api import line_filters as LF
+from app.api.line_filters import NotApplied
 from app.core import data_access as da
 from app.core import regions
 from app.core import table_query as tq
 from app.core.config import settings
 from app.core.deps import require_admin
+from app.etl.formulary import classify as K
 
 router = APIRouter()
 
 TABLES = ("formulary_summary", "formulary_by_doctor", "formulary_by_item", "formulary_doctor_item",
-          "formulary_rule_breach", "formulary_rules")
+          "formulary_rule_breach", "formulary_rules", "formulary_payers")
+PAYERS_TABLE = "formulary_payers"
+# Tables read through _read's cache: the 7 formulary tables above, sales_items, formulary_products and
+# hcg_mis_compliance, plus room, so a page reading them in turn never re-reads a file.
+READ_CACHE_TABLES = 12
 VALIDATION_FILE = "formulary_validation.json"
 # HCG's PAN MIS, read by `python -m app.etl.formulary.hcg_mis`: each unit's budget. Optional —
 # until it is built every hospital's budget is TARGET_PCT.
@@ -87,8 +101,10 @@ SALES_SEGMENTS = {**SEGMENTS, "consumables": "Consumables"}
 SALES_SEGMENT_LABELS = {**SEGMENT_LABELS, "consumables": "Consumables"}
 _SALES_SEGMENT_IN = {**_SEGMENT_IN, "CONSUMABLES": "consumables", "CONSUMABLE": "consumables"}
 TYPES = ("IP", "OP")
-PAYERS = ("CASH", "CASH(TPA)", "GOV")
-PAYER_LABELS = {"CASH": "Cash", "CASH(TPA)": "TPA", "GOV": "GOV"}
+# Every payer bucket a line can land in (the validation vocabulary): the options a page offers are
+# the buckets its data holds (line_filters.payer_options).
+PAYERS = K.ALL_PAYER_BUCKETS
+PAYER_LABELS = LF.PAYER_LABELS
 # HCG switched to pooled with the Jun-26 MIS (sent 13 Jul 2026), restating Apr/May-26 the same
 # way; the May-26 mail's first figures and the whole FY 25-26 series are the mean method.
 METHODS = {"pooled": "Pooled (HCG's current method)",
@@ -99,6 +115,9 @@ TARGET_PCT = 100
 # counted on GOV-billed drug lines only.
 SCHEME_CLASSES = {"restricted": ("FORMULARYR", "FORMULARYR-OPD"), "preferred": ("FORMULARYP",)}
 SCHEME_PAYER = "GOV"
+# HCG's "restricted for cash & TPA": CASH and CASH(TPA) lines only. Credit lines not in HCG's payer
+# master count in neither the scheme nor the cash & TPA figures (09-12).
+CASH_TPA_PAYERS = (K.CASH, K.CASH_TPA)
 GROUPS = {"A": "formulary", "B": "out_of_formulary", "C": "non_formulary"}
 GROUP_LABELS = {"A": "Formulary", "B": "Out of formulary", "C": "Non formulary"}
 SCHEME_KIND_LABELS = {"restricted": "Restricted for scheme", "preferred": "Preferred for scheme"}
@@ -126,6 +145,9 @@ WHY_MNC_NOT_ITEMS = "These figures are kept per unit and month, not per item, so
 WHY_MNC_SCHEME = ("Scheme brand figures are kept per unit and month, not per item, so the MNC filter cannot "
                   "narrow them.")
 WHY_MNC_RULES = "Brand rules are HCG's class rules; the MNC filter applies to consumption and item lists."
+WHY_SEARCH_NOT_ITEMS = LF.WHY_SEARCH_NOT_ITEMS
+WHY_SEARCH_SCHEME = ("Scheme brand figures are kept per unit and month, not per item, so an item, manufacturer or "
+                     "molecule pick cannot narrow them.")
 
 
 # ── Tables ────────────────────────────────────────────────────────────────────
@@ -144,7 +166,7 @@ def _stamp(p: Path):
     return st.st_mtime_ns, st.st_size
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=READ_CACHE_TABLES)
 def _read(path: str, stamp: tuple) -> pd.DataFrame:
     return pd.read_parquet(path)
 
@@ -162,7 +184,7 @@ def _version() -> tuple:
     d = _data_dir()
     return ((str(d),) + tuple(_stamp(d / f"{t}.parquet") for t in TABLES) + (_stamp(d / VALIDATION_FILE),)
             + (_stamp(d / f"{MIS_COMPLIANCE}.parquet"), _stamp(d / MIS_VALIDATION_FILE)) + item_tags.stamp()
-            + (regions.stamp(),))
+            + (regions.stamp(),) + item_search.stamp())
 
 
 def _mis_source() -> Optional[dict]:
@@ -197,6 +219,7 @@ def clear_caches() -> None:
     _read.cache_clear()
     for c in _RESULT_CACHES:
         c.cache_clear()
+    LF.clear_caches()
 
 
 def plants_with_data() -> set:
@@ -221,12 +244,7 @@ class Scope(NamedTuple):
     segments: Optional[tuple] = None  # consumption / MNC views only: SALES_SEGMENTS keys
     statuses: Optional[tuple] = None  # item_tags.STATUSES keys; None => no status filter
     mnc: Optional[tuple] = None      # item_tags.MNC_FILTER keys; None => no MNC filter
-
-
-class NotApplied(NamedTuple):
-    """A filter an endpoint was given and validated but does not apply, and why."""
-    filter: str     # the query parameter
-    why: str        # plain words, also added to the notes
+    lines: LF.LineFilters = LF.NO_FILTERS   # payer groups and the item search (line_filters)
 
 
 def _bad(msg: str):
@@ -419,7 +437,7 @@ def _type_arg(value) -> Optional[str]:
 
 
 def _payers_arg(value) -> Optional[tuple]:
-    return _choices(value, {p: p for p in PAYERS}, "Payer")
+    return LF.payers_arg(value)
 
 
 def _statuses_arg(value) -> Optional[tuple]:
@@ -429,10 +447,16 @@ def _statuses_arg(value) -> Optional[tuple]:
 
 
 def _mnc_arg(value) -> Optional[tuple]:
-    """Mnc= as MNC_FILTER keys; 503 when given before the MNC list is built."""
-    keys = _choices(value, item_tags.MNC_IN, "Mnc")
-    if _str(value) is not None:
-        item_tags.require_built()
+    """Mnc= as MNC_FILTER keys, a preset (item_tags.MNC_PRESETS: 'overall-mnc', 'immuno-all') standing
+    for its groups; 503 when given before the MNC list is built."""
+    s = _str(value)
+    if s is None:
+        return None
+    presets = {k.upper(): groups for k, _, groups in item_tags.MNC_PRESETS}
+    parts = [x.strip() for x in s.split(LIST_SEP) if x.strip()]
+    expanded = LIST_SEP.join(LIST_SEP.join(presets.get(p.upper(), (p,))) for p in parts)
+    keys = _choices(expanded, item_tags.MNC_IN, "Mnc")
+    item_tags.require_built()
     return keys
 
 
@@ -444,30 +468,36 @@ def _sales_segments_arg(value) -> Optional[tuple]:
 # Basis comes after Method and defaults to None: brand_rules and executive call this positionally
 # up to Basis. The filters added since are keyword-only.
 def _scope(Plant, Month, Type, Segment, Category, Payer, Method=None, Basis=None, *,
-           Region=None, FY=None, Status=None, Mnc=None) -> Scope:
+           Region=None, FY=None, Status=None, Mnc=None, PayerGroup=None, Item=None, Manufacturer=None,
+           Generic=None) -> Scope:
     periods = _periods()                    # 503 first: nothing below means anything without data
+    payers = _payers_arg(Payer)
     return Scope(
         plants=_plants_arg(Plant),
         months=_months_arg(Month, periods, fys=_fys_arg(FY, periods)),
         ptype=_type_arg(Type),
         segment=_segment_arg(Segment, Category),
-        payers=_payers_arg(Payer),
+        payers=payers,
         method=_method_arg(Method),
         basis=_basis_arg(Basis),
         regions=_regions_arg(Region),
         statuses=_statuses_arg(Status),
         mnc=_mnc_arg(Mnc),
+        lines=LF.line_filters(payers, PayerGroup, Item, Manufacturer, Generic),
     )
 
 
-# Scope field of each filter an endpoint may leave out (_not_applying).
+# Scope field of each filter an endpoint may leave out (_not_applying). PayerGroup and Search (the
+# item search: Item, Manufacturer, Generic) are the line filters (line_filters.not_applying).
 _FILTER_FIELDS = {"Type": "ptype", "Payer": "payers", "Status": "statuses", "Mnc": "mnc"}
 
 
 def _not_applying(sc: Scope, **why: str) -> tuple:
     """`sc` with the named filters cleared, and a NotApplied for each one that was given."""
-    given = tuple(NotApplied(k, w) for k, w in why.items() if getattr(sc, _FILTER_FIELDS[k]) is not None)
-    return sc._replace(**{_FILTER_FIELDS[k]: None for k in why}), given
+    plain = {k: w for k, w in why.items() if k in _FILTER_FIELDS}
+    given = tuple(NotApplied(k, w) for k, w in plain.items() if getattr(sc, _FILTER_FIELDS[k]) is not None)
+    lines, line_na = LF.not_applying(sc.lines, payer_group=why.get("PayerGroup"), search=why.get("Search"))
+    return sc._replace(**{_FILTER_FIELDS[k]: None for k in plain}, lines=lines), given + line_na
 
 
 def not_applied_echo(na) -> list:
@@ -489,10 +519,31 @@ def unit_echo(plants: Optional[tuple], names: dict, his_name=None) -> dict:
 
 def filter_echo(sc: Scope) -> dict:
     """The list filters as the scope echo carries them: regions, financial years of the months,
-    payer (a comma string or ALL) and payers, statuses and mnc ([] = no filter)."""
+    payer (a comma string or ALL) and payers, statuses, mnc and the line filters (payer groups,
+    items, manufacturers, generics; [] = no filter), and how each month's payers were matched."""
     return {"regions": list(sc.regions or ()), "fy": sorted({_fy(m) for m in sc.months}),
             "payer": LIST_SEP.join(sc.payers) if sc.payers else "ALL", "payers": list(sc.payers or ()),
-            "statuses": list(sc.statuses or ()), "mnc": list(sc.mnc or ())}
+            "statuses": list(sc.statuses or ()), "mnc": list(sc.mnc or ()), **LF.echo(sc.lines),
+            "payer_methods": payer_methods(sc.months)}
+
+
+def payer_methods(months) -> dict:
+    """{period: 'id' | 'name'}: how the payers of each month were matched (the build's report)."""
+    return LF.payer_methods(_month_reports(_validation()), months)
+
+
+def no_id_note(months) -> Optional[str]:
+    """line_filters.NOTE_NO_ID_MONTHS for the months matched by name, when there are any."""
+    return LF.no_id_note(_month_reports(_validation()), months, _month_label)
+
+
+def payer_pick_notes(sc) -> list:
+    """[no_id_note] when `sc` (any module's scope: it has payers and lines) filters by payer or
+    payer group over a month matched by name, whose lines carry no payer group; else []."""
+    if not (sc.payers or sc.lines.payer_groups):
+        return []
+    note = no_id_note(sc.months)
+    return [note] if note else []
 
 
 def _measure(sc: Scope) -> str:
@@ -535,14 +586,18 @@ def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True, ptype=True, pa
         m &= cat == SEGMENTS[sc.segment]
     elif drugs:
         m &= cat.isin(DRUGS)
-    if payer and sc.payers:
-        m &= df["payer_bucket"].astype(str).isin(sc.payers)
+    if payer and (sc.payers or sc.lines.payer_groups):
+        m &= LF.payer_mask(df, sc.payers, sc.lines)
     if sc.statuses:
         m &= item_tags.status_mask(df, sc.statuses)
-    if sc.mnc:
+    if sc.mnc or sc.lines.searching:
         if "material" not in df.columns:
-            raise RuntimeError("the MNC filter needs item-level rows: clear it with _not_applying first")
-        m &= item_tags.mnc_mask(df, sc.mnc)
+            raise RuntimeError("the MNC filter and the item search need item-level rows: clear them with "
+                               "_not_applying first")
+        if sc.mnc:
+            m &= item_tags.mnc_mask(df, sc.mnc)
+        if sc.lines.searching:
+            m &= LF.search_mask(df, sc.lines)
     return df[m]
 
 
@@ -828,7 +883,12 @@ def _meta_cached(basis: str, version: tuple) -> dict:
         "hospitals": hospitals,
         "types": list(TYPES),
         "segments": [{"key": k, "label": v} for k, v in SEGMENT_LABELS.items()],
-        "payers": list(PAYERS),
+        # the payer buckets the data holds (keys, as before), with their labels, and the payer groups
+        # under each (the Payer group chip; a bucket with one group offers none)
+        "payers": [o["key"] for o in LF.payer_options(s)],
+        "payer_options": LF.payer_options(s),
+        "payer_groups": LF.payer_group_options(s),
+        "payer_methods": payer_methods(periods),
         "methods": [{"key": k, "label": v} for k, v in METHODS.items()],
         # The dashboard's filters: units with their region, the regions holding them, the
         # statuses drug lines have, the consumption views' segments and HCG's MNC list.
@@ -838,6 +898,7 @@ def _meta_cached(basis: str, version: tuple) -> dict:
         "consumption_segments": [{"key": k, "label": v} for k, v in SALES_SEGMENT_LABELS.items()],
         "mnc_groups": item_tags.mnc_options(),
         "mnc_measures": item_tags.mnc_measures(),
+        "mnc_presets": item_tags.mnc_presets(),
         "mnc_list": item_tags.mnc_list_meta(),
         "target_pct": TARGET_PCT,
         # Which workbook the unit budgets come from (None until the MIS is built).
@@ -846,7 +907,9 @@ def _meta_cached(basis: str, version: tuple) -> dict:
         "sources": {
             "sales": "HIS IP + OP pharmacy sales — HCG's monthly consolidated files",
             "item_master": "HCG Item Master of the same month",
-            "payer_master": "HCG Payer Master + app/data/reference/payer_overrides.csv",
+            "payer_master": ("HCG payer master (Customer VS Agreement, Nov 2026): payer id -> customer, then "
+                             "agreement at the unit; months without payer ids by name + "
+                             "app/data/reference/payer_overrides.csv"),
             "hospital_map": "app/data/reference/hospital_map.csv",
             # file, sheet, rows and totals per month — the scalar fields of the build's report
             "months": {p: {k: x for k, x in rep.items()
@@ -872,10 +935,12 @@ def formulary_overview(Plant: str = Query(None), Month: str = Query(None), Type:
                        Segment: str = Query(None), Category: str = Query(None),
                        Payer: str = Query(None), Method: str = Query(None), Basis: str = Query(None),
                        Region: str = Query(None), FY: str = Query(None), Status: str = Query(None),
-                       Mnc: str = Query(None)):
+                       Mnc: str = Query(None), PayerGroup: str = Query(None), Item: str = Query(None),
+                       Manufacturer: str = Query(None), Generic: str = Query(None)):
     sc = _scope(Plant, Month, Type, Segment, Category, Payer, Method, Basis, Region=Region, FY=FY,
-                Status=Status, Mnc=Mnc)
-    sc, na = _not_applying(sc, Status=WHY_STATUS_COMPLIANCE, Mnc=WHY_MNC_NOT_ITEMS)
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer,
+                Generic=Generic)
+    sc, na = _not_applying(sc, Status=WHY_STATUS_COMPLIANCE, Mnc=WHY_MNC_NOT_ITEMS, Search=WHY_SEARCH_NOT_ITEMS)
     return _overview_cached(sc, na, _version())
 
 
@@ -971,7 +1036,9 @@ def _overview_cached(sc: Scope, na: tuple, version: tuple) -> dict:
     cat_all = _category(every_payer)
     tot_all = float(every_payer[measure].sum())
     tot_seg = {k: float(every_payer.loc[cat_all == c, measure].sum()) for k, c in SEGMENTS.items()}
-    gov = every_payer[every_payer["payer_bucket"].astype(str) == SCHEME_PAYER]
+    # the payer groups picked under GOV narrow the scheme views; groups of other payers do not apply
+    gov = every_payer[LF.payer_mask(every_payer, None, sc.lines, buckets=(SCHEME_PAYER,))]
+    outside = LF.groups_outside(sc.lines, (SCHEME_PAYER,))
 
     def scheme_figure(k: pd.DataFrame) -> dict:
         kc = _category(k)
@@ -985,9 +1052,9 @@ def _overview_cached(sc: Scope, na: tuple, version: tuple) -> dict:
     scheme: dict = {kind: scheme_figure(gov[gov["formulary_class"].astype(str).isin(classes)])
                     for kind, classes in SCHEME_CLASSES.items()}
     # HCG's third brand figure: restricted brands billed to cash & TPA patients (Task 4).
-    non_gov = every_payer[every_payer["payer_bucket"].astype(str) != SCHEME_PAYER]
+    cash_tpa = every_payer[every_payer["payer_bucket"].astype(str).isin(CASH_TPA_PAYERS)]
     scheme["restricted_cash_tpa"] = scheme_figure(
-        non_gov[non_gov["formulary_class"].astype(str).isin(SCHEME_CLASSES["restricted"])])
+        cash_tpa[cash_tpa["formulary_class"].astype(str).isin(SCHEME_CLASSES["restricted"])])
     scheme["gov_total"] = _money(gov[measure].sum())
     # The amounts every share above divides by (all payers' drug spend in the same scope).
     scheme["base"] = {"all": _money(tot_all), "onco": _money(tot_seg["onco"]),
@@ -1004,7 +1071,11 @@ def _overview_cached(sc: Scope, na: tuple, version: tuple) -> dict:
         notes.append(budget_differs_note(one, sc.months))
     if sc.plants and drugs.empty:
         notes.append(NOTE_NO_DATA_ON.format(amount=AMOUNT_WORDS[sc.basis], name=unit_echo(sc.plants, names)["plant_name"]))
+    na = na + ((NotApplied(outside.filter, f"Scheme views: {outside.why}"),) if outside else ())
     notes += [n.why for n in na]
+    no_id = no_id_note(sc.months)
+    if no_id:
+        notes.append(no_id)
 
     return {
         "headline": headline,
@@ -1052,12 +1123,13 @@ def _consumption(s: pd.DataFrame, sc: Scope) -> dict:
     cat = _category(d)
     cls = d["formulary_class"].astype(str)
     grp = d["formulary_group"].astype(str)
-    gov = d["payer_bucket"].astype(str) == SCHEME_PAYER
+    payer = d["payer_bucket"].astype(str)
+    gov = payer == SCHEME_PAYER
     restricted = cls.isin(SCHEME_CLASSES["restricted"])
     parts = {"formulary": grp == "A", "out_of_formulary": grp == "B", "non_formulary": grp == "C",
              "restricted_scheme": restricted & gov,
              "preferred_scheme": cls.isin(SCHEME_CLASSES["preferred"]) & gov,
-             "restricted_cash_tpa": restricted & ~gov}
+             "restricted_cash_tpa": restricted & payer.isin(CASH_TPA_PAYERS)}
     pct_name = {"formulary": "formulary_pct", "out_of_formulary": "oof_pct", "non_formulary": "nf_pct"}
     rows = []
     for key, label, seg in (("onco", "Onco", cat == ONCO), ("non-onco", "Non-Onco", cat == NON_ONCO),
@@ -1102,11 +1174,21 @@ def _by_payer(s: pd.DataFrame, sc: Scope) -> dict:
                 "non_onco_op": _money(c[(cat == NON_ONCO) & (ptype == "OP")].sum()),
                 **{k: v for k, v in _split(r, sc.method).items() if k != "lines"}}
 
-    rows = [{"payer": p, **figures(pay == p)} for p in PAYERS]
-    rows.append({"payer": "ALL", **figures(pd.Series(True, index=d.index))})
+    rows = [{"payer": o["key"], "label": o["label"], **figures(pay == o["key"])} for o in LF.payer_options(d)]
+    rows.append({"payer": "ALL", "label": "All payers", **figures(pd.Series(True, index=d.index))})
     whole = rows[-1]["total"]
     for r in rows:
         r["share_pct"] = _share(r["total"], whole)
+    # each bucket's payer groups (the drill-down's second layer); a bucket with one group has none
+    group = d["payer_group"].astype(str) if "payer_group" in d.columns else None
+    for r in rows[:-1]:
+        offered = [o for o in LF.payer_group_options(d) if o["bucket"] == r["payer"]]
+        r["groups"] = []
+        for o in offered:
+            g = figures((pay == r["payer"]) & (group == o["label"]))
+            r["groups"].append({"key": o["key"], "label": o["label"], "total": g["total"], "drugs": g["drugs"],
+                                "consumables": g["consumables"], "share_pct": _share(g["total"], whole),
+                                "compliance_pct": g["compliance_pct"]})
 
     drugs = d[cat.isin(DRUGS)]
     dc = _category(drugs).map({ONCO: "onco", NON_ONCO: "non_onco"})
@@ -1173,6 +1255,7 @@ def scope_chips(sc: Scope, *extra: tq.ScopeChip) -> tuple:
         chips.append(tq.list_chip("Status", "Formulary status", sc.statuses, item_tags.STATUSES))
     if sc.mnc:
         chips.append(tq.list_chip("Mnc", "MNC list", sc.mnc, item_tags.MNC_FILTER))
+    chips += LF.chips(sc.lines, tq)
     if sc.method != "pooled":
         chips.append(tq.chip("Method", "Method", sc.method, METHODS[sc.method]))
     if sc.basis != "value":
@@ -1215,10 +1298,12 @@ def formulary_doctors(request: Request, Plant: str = Query(None), Month: str = Q
                       Type: str = Query(None), Segment: str = Query(None), Category: str = Query(None),
                       Payer: str = Query(None), Method: str = Query(None), Material: str = Query(None),
                       Basis: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                      Status: str = Query(None), Mnc: str = Query(None)):
+                      Status: str = Query(None), Mnc: str = Query(None), PayerGroup: str = Query(None),
+                      Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
     sc = _scope(Plant, Month, Type, Segment, Category, Payer, Method, Basis, Region=Region, FY=FY,
-                Status=Status, Mnc=Mnc)
-    sc, na = _not_applying(sc, Status=WHY_STATUS_DOCTORS, Mnc=WHY_MNC_NOT_ITEMS)
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer,
+                Generic=Generic)
+    sc, na = _not_applying(sc, Status=WHY_STATUS_DOCTORS, Mnc=WHY_MNC_NOT_ITEMS, Search=WHY_SEARCH_NOT_ITEMS)
     material = _code(Material)
     if material:
         _drill_type(sc)
@@ -1314,8 +1399,10 @@ def formulary_items(request: Request, Plant: str = Query(None), Month: str = Que
                     Type: str = Query(None), Segment: str = Query(None), Category: str = Query(None),
                     Payer: str = Query(None), Group: str = Query(None), Doctor: str = Query(None),
                     Basis: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                    Status: str = Query(None), Mnc: str = Query(None)):
-    sc = _scope(Plant, Month, Type, Segment, Category, Payer, Basis=Basis, Region=Region, FY=FY, Mnc=Mnc)
+                    Status: str = Query(None), Mnc: str = Query(None), PayerGroup: str = Query(None),
+                    Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc = _scope(Plant, Month, Type, Segment, Category, Payer, Basis=Basis, Region=Region, FY=FY, Mnc=Mnc,
+                PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
     doctor = _str(Doctor)
     sc = sc._replace(statuses=_item_statuses(Status, Group, doctor))
     statuses = sc.statuses
@@ -1330,8 +1417,23 @@ def formulary_items(request: Request, Plant: str = Query(None), Month: str = Que
         _drill_type(sc)
         return paged(request, _doctor_items_cached(sc, doctor, _version()), sum_cols=ITEM_SUMS,
                      facets=ITEM_FACETS + (STATUS_FACET,), scope=(*chips, which, tq.chip("Doctor", "Doctor", doctor)))
-    return paged(request, _items_cached(sc, _version()), sum_cols=ITEM_SUMS, facets=ITEM_FACETS + (STATUS_FACET,),
+    page = paged(request, _items_cached(sc, _version()), sum_cols=ITEM_SUMS, facets=ITEM_FACETS + (STATUS_FACET,),
                  scope=(*chips, which))
+    return {**page, "compliance": _items_compliance_cached(sc._replace(statuses=None), _version())}
+
+
+NOTE_ITEMS_COMPLIANCE = "Compliance of the items listed (Formulary ÷ (Formulary + Out of formulary))."
+
+
+@_cache
+def _items_compliance_cached(sc: Scope, version: tuple) -> dict:
+    """The compliance of the items an item list is cut to (the item search, MNC, payers ...) whatever
+    status it lists: Formulary ÷ (Formulary + Out of formulary) on the Basis measure, so the
+    compliance of one manufacturer or molecule is one pick away."""
+    r = _rollup(_cut(_table("formulary_by_item"), sc), [], _measure(sc)).iloc[0]
+    return {"formulary": _money(r["formulary"]), "out_of_formulary": _money(r["out_of_formulary"]),
+            "non_formulary": _money(r["non_formulary"]), "pooled_pct": _pct(r["pooled_pct"]),
+            "basis": sc.basis, "note": " ".join([NOTE_ITEMS_COMPLIANCE, *payer_pick_notes(sc)])}
 
 
 @_cache
@@ -1370,11 +1472,19 @@ def formulary_scheme_items(request: Request, Plant: str = Query(None), Month: st
                            Type: str = Query(None), Segment: str = Query(None),
                            Category: str = Query(None), Payer: str = Query(None),
                            Kind: str = Query(None), Basis: str = Query(None), Region: str = Query(None),
-                           FY: str = Query(None), Status: str = Query(None), Mnc: str = Query(None)):
-    # Payer is validated but not applied: the scheme views are GOV-billed lines by definition.
+                           FY: str = Query(None), Status: str = Query(None), Mnc: str = Query(None),
+                           PayerGroup: str = Query(None), Item: str = Query(None), Manufacturer: str = Query(None),
+                           Generic: str = Query(None)):
+    # Payer is validated but not applied: the scheme views are GOV-billed lines by definition; of the
+    # payer groups picked, those under GOV apply.
     sc = _scope(Plant, Month, Type, Segment, Category, Payer, Basis=Basis, Region=Region, FY=FY,
-                Status=Status, Mnc=Mnc)._replace(payers=(SCHEME_PAYER,))
-    sc, na = _not_applying(sc, Status=WHY_STATUS_SCHEME, Mnc=WHY_MNC_SCHEME)
+                Status=Status, Mnc=Mnc, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
+    lines = sc.lines._replace(payer_groups=LF.payer_groups_arg(None, PayerGroup))
+    outside = LF.groups_outside(lines, (SCHEME_PAYER,))
+    lines = lines._replace(payer_groups=tuple(p for p in lines.payer_groups or () if p[0] == SCHEME_PAYER) or None)
+    sc = sc._replace(payers=(SCHEME_PAYER,), lines=lines)
+    sc, na = _not_applying(sc, Status=WHY_STATUS_SCHEME, Mnc=WHY_MNC_SCHEME, Search=WHY_SEARCH_SCHEME)
+    na = na + ((outside,) if outside else ())
     kind = _choice(Kind, {k.upper(): k for k in SCHEME_CLASSES}, "Kind") or "restricted"
     return paged(request, _scheme_items_cached(sc, kind, _version()), sum_cols=ITEM_SUMS, facets=ITEM_FACETS,
                  na=na, scope=scope_chips(sc, tq.chip("Kind", "Scheme brands", kind, SCHEME_KIND_LABELS[kind])))
@@ -1387,6 +1497,95 @@ def _scheme_items_cached(sc: Scope, kind: str, version: tuple) -> pd.DataFrame:
     r = _biggest_first(_round(_items(d, _describe(d)), money=("cost",), qty=("qty",)), sc)
     return r[["material", "material_desc", "generic_name", "manufacturer", "category", "formulary_class",
               "cost", "qty", "lines", "hospitals"]].reset_index(drop=True)
+
+
+# ── The payer drill-down ──────────────────────────────────────────────────────
+LEVELS = ("group", "payer")
+WHY_STATUS_PAYERS = "Each payer's row shows formulary, out-of-formulary and non-formulary spend side by side."
+CASH_PAYER_NAME = "Cash"
+PAYER_SUMS = ["amount", "drugs", "consumables", "formulary", "out_of_formulary", "non_formulary", "lines"]
+PAYER_GROUP_COLUMNS = ["payer_bucket", "bucket_label", "payer_group", "payer_group_key", "payers", *PAYER_SUMS[:-1],
+                       "pooled_pct", "share_pct", "lines"]
+PAYER_COLUMNS = ["payer_bucket", "bucket_label", "payer_group", "payer_group_key", "plant", "hospital_name",
+                 "payer_id", "payer_name", "match", "match_label", *PAYER_SUMS[:-1], "pooled_pct", "share_pct",
+                 "lines"]
+PAYER_FACETS = (tq.Facet("bucket_label", "Payer"), tq.Facet("payer_group", "Payer group"),
+                tq.Facet("match_label", "How the payer was found"), tq.Facet("hospital_name", "Hospital"))
+NOTE_PAYERS = ("Every sales line of the selection (cash too), by the payer its bill names: Payer id = matched "
+               "to HCG's payer master by the bill's payer id at its unit (never by name). Not in payer master = "
+               "credit bills whose payer id is not in HCG's payer master at that unit, or that carry no id — the "
+               "list for the units to check. Compliance = Formulary ÷ (Formulary + Out of formulary) on drugs.")
+
+
+@router.get("/formulary/payers")
+def formulary_payers(request: Request, Plant: str = Query(None), Month: str = Query(None), Type: str = Query(None),
+                     Segment: str = Query(None), Category: str = Query(None), Payer: str = Query(None),
+                     Basis: str = Query(None), Region: str = Query(None), FY: str = Query(None),
+                     Status: str = Query(None), Mnc: str = Query(None), PayerGroup: str = Query(None),
+                     Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None),
+                     Level: str = Query(None), Bucket: str = Query(None)):
+    """The payer drill-down of the overview's by-payer block: Level=group, one row per payer group of
+    each bucket; Level=payer (default), one row per payer (its id and name, and how it was found) at
+    each unit. Bucket= keeps one bucket (the drill). The table's search box searches the payers'
+    names and ids."""
+    sc = _scope(Plant, Month, Type, Segment, Category, Payer, Basis=Basis, Region=Region, FY=FY, Status=Status,
+                Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer, Generic=Generic)
+    sc, na = _not_applying(sc, Status=WHY_STATUS_PAYERS, Mnc=WHY_MNC_NOT_ITEMS, Search=LF.WHY_SEARCH_PAYERS)
+    level = _choice(Level, {k.upper(): k for k in LEVELS}, "Level") or "payer"
+    bucket = LF.payers_arg(Bucket)
+    if bucket and len(bucket) > 1:
+        _bad("Bucket: pick one payer bucket (the drill), or use Payer= for several")
+    if bucket and sc.payers and bucket[0] not in sc.payers:
+        _bad(f"Bucket {bucket[0]} is not among the payers picked ({', '.join(sc.payers)})")
+    if bucket:
+        sc = sc._replace(payers=bucket)
+    page = paged(request, _payers_cached(sc, level, _version()), sum_cols=PAYER_SUMS, na=na, facets=PAYER_FACETS,
+                 scope=scope_chips(sc, tq.chip("Level", "Rows", level, "Payer groups" if level == "group" else "Payers")))
+    notes = [NOTE_PAYERS, *(n.why for n in na)]
+    no_id = no_id_note(sc.months)
+    if no_id:
+        notes.append(no_id)
+    if sc.basis == "qty":
+        notes.append(NOTE_UNITS)
+    return {**page, "level": level, "basis": sc.basis, "notes": notes}
+
+
+@_cache
+def _payers_cached(sc: Scope, level: str, version: tuple) -> pd.DataFrame:
+    d = _cut(_table(PAYERS_TABLE), sc, drugs=False)
+    measure = _measure(sc)
+    cat, grp = _category(d), d["formulary_group"].astype(str)
+    amount = d[measure].astype(float)
+    drug = cat.isin(DRUGS)
+    x = pd.DataFrame({
+        "payer_bucket": d["payer_bucket"].astype(str), "payer_group": d["payer_group"].astype(str),
+        "plant": d["plant"].astype(str), "payer_id": d["payer_id"], "payer_name": d["payer_name"],
+        "match": d["payer_match"].astype(str), "amount": amount, "drugs": amount.where(drug, 0.0),
+        "consumables": amount.where(cat == CONSUMABLES, 0.0),
+        "formulary": amount.where(drug & (grp == "A"), 0.0), "out_of_formulary": amount.where(drug & (grp == "B"), 0.0),
+        "non_formulary": amount.where(drug & (grp == "C"), 0.0), "lines": d["lines"].astype("int64")})
+    # a payer without an id (a cash bill, a month matched by name, a credit bill with none) is its name
+    x["payer_name"] = x["payer_name"].where(x["match"] != K.MATCH_CASH, CASH_PAYER_NAME)
+    x["_payer"] = x["plant"] + "|" + x["payer_id"].fillna("") + "|" + x["payer_name"].fillna("")
+    sums = ["amount", "drugs", "consumables", "formulary", "out_of_formulary", "non_formulary", "lines"]
+    if level == "group":
+        keys = ["payer_bucket", "payer_group"]
+        r = x.groupby(keys, as_index=False).agg(**{c: (c, "sum") for c in sums}, payers=("_payer", "nunique"))
+    else:
+        keys = ["payer_bucket", "payer_group", "plant", "payer_id", "payer_name", "match"]
+        r = x.groupby(keys, as_index=False, dropna=False)[sums].sum()
+        hosp = _hospitals()
+        r["hospital_name"] = r["plant"].map(lambda p: hosp.get(p, {}).get("his_name") or _his_name(p))
+        r["match_label"] = r["match"].map(K.MATCH_LABELS)
+    r["bucket_label"] = r["payer_bucket"].map(PAYER_LABELS).fillna(r["payer_bucket"])
+    r["payer_group_key"] = [K.payer_group_key(b, g) for b, g in zip(r["payer_bucket"], r["payer_group"])]
+    r["pooled_pct"] = _ratio(r["formulary"], r["out_of_formulary"])
+    whole = float(r["amount"].sum())
+    r["share_pct"] = r["amount"] / whole * 100 if whole else np.nan
+    r = _round(r, money=("amount", "drugs", "consumables", "formulary", "out_of_formulary", "non_formulary"),
+               pct=("pooled_pct", "share_pct"))
+    r = r.sort_values(["amount", "payer_bucket", "payer_group"], ascending=[False, True, True], kind="mergesort")
+    return r[PAYER_GROUP_COLUMNS if level == "group" else PAYER_COLUMNS].reset_index(drop=True)
 
 
 @router.get("/formulary/validation", dependencies=[Depends(require_admin)])

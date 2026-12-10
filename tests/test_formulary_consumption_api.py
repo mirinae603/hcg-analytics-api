@@ -61,7 +61,7 @@ def test_every_table_adds_up_to_the_headline(client, data):
     assert [(r["region"], r["units"], r["total"]) for r in d["by_region"]] == [
         ("Karnataka", [KR, DR], 3090.0), ("Not assigned", [RAJKOT], 0.0)]
     assert [(r["payer"], r["label"], r["total"]) for r in d["by_payer"]] == [
-        ("CASH", "Cash", 2450.0), ("CASH(TPA)", "TPA", 0.0), ("GOV", "GOV", 640.0)]
+        ("CASH", "Cash", 2450.0), ("CASH(TPA)", "Insurance (TPA)", 0.0), ("GOV", "GOV", 640.0)]
     seg = {r["key"]: r for r in d["by_segment"]}
     assert (seg["onco"]["formulary"], seg["onco"]["out_of_formulary"], seg["onco"]["not_in_master"]) == \
         (2600.0, 150.0, 40.0)

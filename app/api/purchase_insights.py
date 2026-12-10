@@ -25,10 +25,10 @@ Purchases carry no patient type, payer or doctor: an overview validates Type= an
 not apply them, and says so (scope.not_applied and the notes).
 
 Plant takes a comma list of units, Region and FY narrow the scope like the hospital and months.
-Status (formulary status) and Mnc (HCG's MNC list) narrow the purchases counted, like Vendor= and
-Material=, while the usual cheapest stays the whole selection's. A purchase's formulary status is
-its month's own Item Master class (purchase_generic.formulary_class): months without their own
-Item Master have none, so a status filter leaves them out, with a note.
+Mnc (HCG's MNC list) and the item search (Item, Manufacturer, Generic: app/api/line_filters.py)
+narrow the purchases counted, like Vendor= and Material=, while the usual cheapest stays the whole
+selection's. HCG's spend analysis splits by payer, not by formulary status (09-12): Status= is
+validated and named in scope.not_applied; so is PayerGroup (purchases have no payer).
 
 Price variation. A product is a molecule_key — molecule | strength | form | kind, as
 app/etl/purchase/molecule.py reads the Item Master's minor group and description. The unit
@@ -75,6 +75,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api import formulary as F
 from app.api import item_tags
+from app.api import line_filters as LF
 from app.core import data_access as da
 from app.core import regions
 from app.core import table_query as tq
@@ -187,8 +188,9 @@ class Scope(NamedTuple):
     vendor: Optional[str] = None      # Vendor= (a supplier's name, or one SAP supplier code): its purchases only
     material: Optional[str] = None    # Material= (a brand): its purchases only
     regions: Optional[tuple] = None   # regions.py labels; None => every region
-    statuses: Optional[tuple] = None  # item_tags.STATUSES keys: the purchases counted (like Vendor=)
     mnc: Optional[tuple] = None       # item_tags.MNC_FILTER keys: the purchases counted (like Vendor=)
+    lines: LF.LineFilters = LF.NO_FILTERS   # the item search: the purchases counted (like Vendor=)
+    not_applied: tuple = ()           # NotApplied: Status and PayerGroup, validated, never applied
 
 
 @_cache
@@ -222,11 +224,14 @@ def _segment_arg(segment, category) -> Optional[str]:
 
 
 def _scope(name: str, Plant, Month, Segment, Category, Vendor=None, Material=None, *, Region=None, FY=None,
-           Status=None, Mnc=None) -> Scope:
+           Status=None, Mnc=None, PayerGroup=None, Item=None, Manufacturer=None, Generic=None) -> Scope:
     periods = _periods(name)                # 503 first: nothing below means anything without data
+    lines, na = LF.not_applying(LF.line_filters(None, PayerGroup, Item, Manufacturer, Generic),
+                                payer_group=LF.WHY_PAYER_GROUP_PURCHASES)
+    status = (F.NotApplied("Status", LF.WHY_STATUS_SPEND),) if F._statuses_arg(Status) is not None else ()
     return Scope(plants=F._plants_arg(Plant), months=_months_arg(Month, periods, FY),
                  segment=_segment_arg(Segment, Category), vendor=F._str(Vendor), material=F._code(Material),
-                 regions=F._regions_arg(Region), statuses=F._statuses_arg(Status), mnc=F._mnc_arg(Mnc))
+                 regions=F._regions_arg(Region), mnc=F._mnc_arg(Mnc), lines=lines, not_applied=status + na)
 
 
 # Purchases are not linked to a patient: Type= and Payer= are validated and reported, never applied.
@@ -258,7 +263,7 @@ def _limit(limit) -> int:
 # ── Filtering and echoes ──────────────────────────────────────────────────────
 def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True, segment=True, drill=True) -> pd.DataFrame:
     """Rows of `df` in the page's scope (hospital, region, months, segment) and, with `drill`, of
-    the purchases Vendor= / Material= / Status= / Mnc= narrow to. The flags drop a filter for the
+    the purchases Vendor= / Material= / Mnc= and the item search narrow to. The flags drop a filter for the
     views that ignore it (plant=False drops the Unit filter only: a ranking keeps to the regions
     picked)."""
     m = pd.Series(True, index=df.index)
@@ -274,26 +279,11 @@ def _cut(df: pd.DataFrame, sc: Scope, *, plant=True, months=True, segment=True, 
         m &= df["material"].astype(str) == sc.material
     if drill and sc.vendor:
         m &= (df["vendor"] == K.norm_text(sc.vendor)) | (df["vendor_code"].astype(str) == F._code(sc.vendor))
-    if drill and sc.statuses:
-        m &= _purchase_status(df).isin(sc.statuses)
     if drill and sc.mnc:
         m &= item_tags.mnc_mask(df, sc.mnc)
+    if drill and sc.lines.searching:
+        m &= LF.search_mask(df, sc.lines)
     return df[m]
-
-
-@_cache
-def _status_book_at(version: tuple) -> pd.Series:
-    """Formulary status per (period, material) of the purchases, from the month's own Item Master
-    class purchase_generic carries; the months without one have none."""
-    g = _table(C.GENERIC).dropna(subset=["formulary_class"]).drop_duplicates(["period", "material"])
-    status = g["formulary_class"].map(K.formulary_group).map(item_tags.STATUS_OF_GROUP)
-    return pd.Series(status.to_numpy(),
-                     index=pd.MultiIndex.from_arrays([g["period"].astype(str), g["material"].astype(str)]))
-
-
-def _purchase_status(df: pd.DataFrame) -> pd.Series:
-    keys = pd.MultiIndex.from_arrays([df["period"].astype(str), df["material"].astype(str)])
-    return pd.Series(_status_book_at(_version()).reindex(keys).to_numpy(), index=df.index)
 
 
 def _names() -> dict:
@@ -308,12 +298,13 @@ def _units(sc: Scope) -> dict:
 
 
 def _scope_echo(sc: Scope, *, molecule: Optional[str] = None, not_applied: tuple = ()) -> dict:
+    not_applied = tuple(not_applied) + sc.not_applied
     """The filters as applied. `ignored` (when any) names the patient filters given, as before
     `not_applied` ([{filter, why}]) said why."""
     unit = _units(sc)
     out = {"plant": unit["plant"], "plants": unit["plants"], "plant_name": unit["plant_name"],
            "regions": list(sc.regions or ()), "months": list(sc.months), "fy": sorted({F._fy(m) for m in sc.months}),
-           "category": sc.segment or "ALL", "statuses": list(sc.statuses or ()), "mnc": list(sc.mnc or ()),
+           "category": sc.segment or "ALL", "mnc": list(sc.mnc or ()), **LF.echo(sc.lines),
            "not_applied": F.not_applied_echo(not_applied)}
     ignored = tuple(n.filter for n in not_applied)
     if sc.vendor:
@@ -369,10 +360,10 @@ NOTE_PRICE_VIEWS = ("Every month ignores the Month filter and sets each month ag
                     "hospital ranking ignores the hospital selector and sets each hospital against the usual "
                     "cheapest of all hospitals together, which can be above or below a hospital's own.")
 NOTE_NOT_COMPARED = "Not compared (counted in the value only): " + "; ".join(NOT_COMPARED.values()) + "."
-NOTE_DRILL = ("A vendor, brand, formulary status or MNC group is selected: only its purchases are counted, set "
-              "against the usual cheapest of the whole selection (every vendor and brand).")
-NOTE_STATUS_NO_MASTER = ("Months without their own Item Master ({months}) have no formulary status, so a status "
-                         "filter leaves them out.")
+NOTE_DRILL = ("A vendor, brand, MNC group, item, manufacturer or molecule is selected: only its purchases are "
+              "counted, set against the usual cheapest of the whole selection (every vendor and brand).")
+NOTE_DRUG_PURCHASES = ("HCG's out-of-formulary, price and generic reports are on drug purchases; consumables are "
+                       "counted in Scheme brands and Cash & TPA.")
 NOTE_MONTHS = ("Several months are selected: amounts are summed first and the % is taken once — never an "
                "average of monthly percentages.")
 NOTE_GENERIC_VALUES = ("Value = Total Amount without tax (the price after discount). Extra vs generic: a branded "
@@ -398,15 +389,10 @@ def _note_scope() -> str:
 
 
 def _filter_notes(sc: Scope, not_applied: tuple) -> list:
-    """The notes the page filters add: the patient filters a purchase cannot apply, and the
-    months a status filter leaves out."""
+    """The notes the page filters add: the patient filters a purchase cannot apply, the others not
+    applied here (Status, PayerGroup), and the drug scope of HCG's purchase reports."""
     notes = [purchase_note(not_applied)] if not_applied else []
-    if sc.statuses:
-        im = _item_master_periods()
-        without = [m for m in sc.months if m not in im]
-        if without:
-            notes.append(NOTE_STATUS_NO_MASTER.format(months=", ".join(tq.month_label(m) for m in without)))
-    return notes
+    return notes + [n.why for n in sc.not_applied] + [NOTE_DRUG_PURCHASES]
 
 
 def _price_rule() -> dict:
@@ -703,12 +689,15 @@ def spend_prices_overview(Plant: str = Query(None), Month: str = Query(None), Se
                           Category: str = Query(None), Molecule: str = Query(None), Vendor: str = Query(None),
                           Material: str = Query(None), Type: str = Query(None), Payer: str = Query(None),
                           limit: int = Query(MOLECULE_LIMIT), Region: str = Query(None), FY: str = Query(None),
-                          Status: str = Query(None), Mnc: str = Query(None)):
+                          Status: str = Query(None), Mnc: str = Query(None),
+                 PayerGroup: str = Query(None), Item: str = Query(None), Manufacturer: str = Query(None),
+                 Generic: str = Query(None)):
     """Price variation for the selection. Molecule= (a molecule_key) picks the product whose
     purchases and vendors are shown (default: the one with the most extra paid); `limit` caps
     the products sent for the chart (most extra paid first)."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
-                Mnc=Mnc)
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY,
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer,
+                Generic=Generic)
     return _prices_overview_cached(sc, F._str(Molecule), _limit(limit), _not_applied(Type, Payer), _version())
 
 
@@ -757,7 +746,7 @@ def _prices_overview_cached(sc: Scope, molecule: Optional[str], limit: int, not_
     notes = [_note_scope(), NOTE_PRICE_VALUES, NOTE_NOT_COMPARED, NOTE_PRICE_VIEWS, *_filter_notes(sc, not_applied)]
     if len(sc.months) > 1:
         notes.append(NOTE_PRICE_MONTHS)
-    if sc.vendor or sc.material or sc.statuses or sc.mnc:
+    if sc.vendor or sc.material or sc.mnc or sc.lines.searching:
         notes.append(NOTE_DRILL)
     if molecule and chosen is None:
         notes.append(f"{molecule} was not bought at a comparable price in this selection.")
@@ -804,10 +793,9 @@ def _chips(sc: Scope) -> tuple:
     chips = [tq.plants_chip(sc.plants), *F.list_chips(sc), tq.months_chip(sc.months, _periods(C.PRICES))]
     if sc.segment:
         chips.append(tq.chip("Segment", "Material type", sc.segment, SEGMENT_LABELS[sc.segment]))
-    if sc.statuses:
-        chips.append(tq.list_chip("Status", "Formulary status", sc.statuses, item_tags.STATUSES))
     if sc.mnc:
         chips.append(tq.list_chip("Mnc", "MNC list", sc.mnc, item_tags.MNC_FILTER))
+    chips += LF.chips(sc.lines, tq)
     if sc.vendor:
         chips.append(tq.chip("Vendor", "Vendor", sc.vendor, _vendor_name(sc.vendor)))
     if sc.material:
@@ -819,14 +807,18 @@ def _chips(sc: Scope) -> tuple:
 def spend_prices_molecules(request: Request, Plant: str = Query(None), Month: str = Query(None),
                            Segment: str = Query(None), Category: str = Query(None), Vendor: str = Query(None),
                            Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                           Status: str = Query(None), Mnc: str = Query(None)):
+                           Status: str = Query(None), Mnc: str = Query(None),
+                 PayerGroup: str = Query(None), Item: str = Query(None), Manufacturer: str = Query(None),
+                 Generic: str = Query(None)):
     """Every product of the selection, most extra paid first (Contract A: paging, sort, search,
     f.form / f.varies / f.category facets, sums for the Total row). Vendor= / Material= keep
     one vendor's or brand's purchases, set against the selection's usual cheapest. `rule` is the
     overview's block, so the table's method can print the thresholds its columns use."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
-                Mnc=Mnc)
-    page = F._page(request, _molecules_cached(sc, _version()), LIST_SUMS, facets=LIST_FACETS, scope=_chips(sc))
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY,
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer,
+                Generic=Generic)
+    page = F.paged(request, _molecules_cached(sc, _version()), LIST_SUMS, na=sc.not_applied, facets=LIST_FACETS,
+                   scope=_chips(sc))
     return {**page, "rule": _price_rule()}
 
 
@@ -845,16 +837,20 @@ LOW_FACETS = (tq.Facet("minor_group", "Product"), tq.VENDOR)
 def spend_prices_low(request: Request, Plant: str = Query(None), Month: str = Query(None),
                      Segment: str = Query(None), Category: str = Query(None), Vendor: str = Query(None),
                      Material: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                     Status: str = Query(None), Mnc: str = Query(None)):
+                     Status: str = Query(None), Mnc: str = Query(None),
+                 PayerGroup: str = Query(None), Item: str = Query(None), Manufacturer: str = Query(None),
+                 Generic: str = Query(None)):
     """Every unusually low purchase of the selection for HCG to check, one row per hospital x
     brand x supplier, furthest under the usual cheapest first (Contract A: paging, sort, search,
     f.plant / f.minor_group / f.vendor_name facets, sums for the Total row; the Export CSV pages
     through it). The same groups, figures and order as the overview's low_prices, whose `items`
     are the first TOP_N of this list; `rule` is the overview's block, so the page words the
     threshold from it."""
-    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY, Status=Status,
-                Mnc=Mnc)
-    page = F._page(request, _low_cached(sc, _version()), LOW_SUMS, facets=LOW_FACETS, scope=_chips(sc))
+    sc = _scope(C.PRICES, Plant, Month, Segment, Category, Vendor, Material, Region=Region, FY=FY,
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item, Manufacturer=Manufacturer,
+                Generic=Generic)
+    page = F.paged(request, _low_cached(sc, _version()), LOW_SUMS, na=sc.not_applied, facets=LOW_FACETS,
+                   scope=_chips(sc))
     return {**page, "rule": _price_rule()}
 
 
@@ -989,11 +985,14 @@ def _definition() -> dict:
 def spend_generic_overview(Plant: str = Query(None), Month: str = Query(None), Segment: str = Query(None),
                            Category: str = Query(None), Material: str = Query(None), Type: str = Query(None),
                            Payer: str = Query(None), Region: str = Query(None), FY: str = Query(None),
-                           Status: str = Query(None), Mnc: str = Query(None)):
+                           Status: str = Query(None), Mnc: str = Query(None),
+                 PayerGroup: str = Query(None), Item: str = Query(None), Manufacturer: str = Query(None),
+                 Generic: str = Query(None)):
     """Generic vs branded purchases for the selection; Material= (and Status=, Mnc=) narrows every
     view to those purchases."""
     sc = _scope(C.GENERIC, Plant, Month, Segment, Category, Material=Material, Region=Region, FY=FY,
-                Status=Status, Mnc=Mnc)
+                Status=Status, Mnc=Mnc, PayerGroup=PayerGroup, Item=Item,
+                Manufacturer=Manufacturer, Generic=Generic)
     return _generic_overview_cached(sc, _not_applied(Type, Payer), _version())
 
 

@@ -11,9 +11,9 @@ patient type x payer x item, the same rupees as formulary_summary), so consumabl
                                    are made of
     GET /formulary/mnc/items    -> {data,total,sums} the items behind a measure (Mnc= its groups)
 
-Every filter of the dashboard applies (Plant and Payer lists, Region, FY/Month, Type, Segment
-onco / non-onco / consumables, Status, Mnc). A status is a drug's: once one is picked,
-consumables are left out. The unit and region tables show every unit of the regions picked
+Every filter of the dashboard applies (Plant and Payer lists, the payer group, Region, FY/Month, Type,
+Segment onco / non-onco / consumables, Status, Mnc and the item search: Item, Manufacturer, Generic).
+A status is a drug's: once one is picked, consumables are left out. The unit and region tables show every unit of the regions picked
 whatever the Unit filter, marking the units picked.
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ from fastapi import APIRouter, Query, Request
 
 from app.api import formulary as F
 from app.api import item_tags
+from app.api import line_filters as LF
 from app.api import revenue as R
 from app.core import regions
 from app.core import table_query as tq
@@ -47,21 +48,24 @@ NOTE_CONSUMPTION_TAB_ON = (
 NOTE_CONSUMPTION_TAB = NOTE_CONSUMPTION_TAB_ON.format(measure=MEASURE_WORDS["value"])
 NOTE_MNC_SOURCE = ("HCG's list of MNC and immunotherapy products (received 31-10-2026) is applied to every month; "
                    "sales lines are matched to it by material code.")
-NOTE_MNC_READINGS = ("HCG has not said whether 'Overall MNC Products' includes MNC immunotherapy, so both readings "
-                     "are shown: Overall MNC (incl. MNC immunotherapy) and MNC (excl. immunotherapy).")
-NOTE_MNC_CONSUMABLES = "Consumables on the list are counted (HCG to confirm); the Material filter leaves them out."
-NOTE_MNC_COST = "At cost (HCG has not said cost or MRP)."
+NOTE_MNC_MEASURES = ("Overall MNC products is HCG's whole list: MNC immunotherapy, Indian immunotherapy and MNC "
+                     "(non-immunotherapy).")
+NOTE_MNC_CONSUMABLES = ("Consumables on the list are counted: HCG's overall is the whole list. The Material filter "
+                        "leaves them out.")
+NOTE_MNC_COST = "At cost, as HCG asks everywhere (margin = MRP − cost)."
 
 
-def _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis) -> F.Scope:
+def _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis, PayerGroup=None, Item=None,
+           Manufacturer=None, Generic=None) -> F.Scope:
     """The dashboard's filters over sales_items. Segment may hold consumables (segments)."""
     periods = R.sales_periods()             # 503 first: nothing below means anything without data
+    payers = F._payers_arg(Payer)
     return F.Scope(plants=F._plants_arg(Plant),
                    months=F._months_arg(Month, periods, "sales", fys=F._fys_arg(FY, periods, "sales")),
-                   ptype=F._type_arg(Type), segment=None, payers=F._payers_arg(Payer), method="pooled",
+                   ptype=F._type_arg(Type), segment=None, payers=payers, method="pooled",
                    basis=F._basis_arg(Basis), regions=F._regions_arg(Region),
                    segments=F._sales_segments_arg(Segment), statuses=F._statuses_arg(Status),
-                   mnc=F._mnc_arg(Mnc))
+                   mnc=F._mnc_arg(Mnc), lines=LF.line_filters(payers, PayerGroup, Item, Manufacturer, Generic))
 
 
 def _echo(sc: F.Scope, names: dict) -> dict:
@@ -151,8 +155,10 @@ def _split(sums: dict, at: tuple, cols: list) -> dict:
 def formulary_consumption(Plant: str = Query(None), Region: str = Query(None), FY: str = Query(None),
                           Month: str = Query(None), Type: str = Query(None), Segment: str = Query(None),
                           Payer: str = Query(None), Status: str = Query(None), Mnc: str = Query(None),
-                          Basis: str = Query(None)):
-    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis)
+                          Basis: str = Query(None), PayerGroup: str = Query(None), Item: str = Query(None),
+                          Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis, PayerGroup, Item, Manufacturer,
+                Generic)
     return _consumption_cached(sc, R.version())
 
 
@@ -181,8 +187,8 @@ def _consumption_cached(sc: F.Scope, ver: tuple) -> dict:
     by_region = _with_shares([{"region": r, "units": us_, **_split(rs, (r,), cols)}
                               for r, us_ in _region_order(units)])
     ps = _sums(cut.assign(_payer=cut["payer_bucket"].astype(str)), ["_payer"], measure)
-    by_payer = _with_shares([{"payer": p, "label": F.PAYER_LABELS[p], **_split(ps, (p,), cols)}
-                             for p in (sc.payers or F.PAYERS)])
+    by_payer = _with_shares([{"payer": o["key"], "label": o["label"], **_split(ps, (o["key"],), cols)}
+                             for o in LF.payer_options(cut)])
 
     notes = [NOTE_CONSUMPTION_TAB_ON.format(measure=MEASURE_WORDS[sc.basis])]
     if sc.statuses:
@@ -193,6 +199,9 @@ def _consumption_cached(sc: F.Scope, ver: tuple) -> dict:
         notes.append(F.NOTE_RANKING)
     if sc.mnc:
         notes.append(NOTE_MNC_SOURCE)
+    no_id = F.no_id_note(sc.months)
+    if no_id:
+        notes.append(no_id)
     return {"scope": _echo(sc, names),
             "columns": [{"key": c, "label": COLUMN_LABELS[c]} for c in cols],
             "headline": _split(head, (), cols),
@@ -235,9 +244,11 @@ def _total_of(sums: dict, at: tuple) -> float:
 def formulary_mnc(Plant: str = Query(None), Region: str = Query(None), FY: str = Query(None),
                   Month: str = Query(None), Type: str = Query(None), Segment: str = Query(None),
                   Payer: str = Query(None), Status: str = Query(None), Mnc: str = Query(None),
-                  Basis: str = Query(None)):
+                  Basis: str = Query(None), PayerGroup: str = Query(None), Item: str = Query(None),
+                  Manufacturer: str = Query(None), Generic: str = Query(None)):
     item_tags.require_built()
-    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis)
+    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis, PayerGroup, Item, Manufacturer,
+                Generic)
     return _mnc_cached(sc, R.version())
 
 
@@ -257,7 +268,7 @@ def _mnc_cached(sc: F.Scope, ver: tuple) -> dict:
     measures = []
     for k, label, parts in item_tags.MNC_MEASURES:
         m = {f: sum(by_group[g][f] for g in parts) for f in ("amount", "ip", "op", "lines", "items")}
-        measures.append({"key": k, "label": label, "groups": list(parts), "to_confirm": k in item_tags.MNC_TO_CONFIRM,
+        measures.append({"key": k, "label": label, "groups": list(parts),
                          **{f: F._money(m[f]) for f in ("amount", "ip", "op")},
                          "lines": int(m["lines"]), "items": int(m["items"]), "share_pct": F._share(m["amount"], total["amount"])})
 
@@ -270,7 +281,7 @@ def _mnc_cached(sc: F.Scope, ver: tuple) -> dict:
     by_region = [{"region": r, "units": us_, "measures": _measures_of(rs, (r,)), "total": _total_of(rs, (r,))}
                  for r, us_ in _region_order(units)]
 
-    notes = [NOTE_MNC_SOURCE, NOTE_MNC_READINGS, NOTE_MNC_CONSUMABLES]
+    notes = [NOTE_MNC_SOURCE, NOTE_MNC_MEASURES, NOTE_MNC_CONSUMABLES]
     notes.append(NOTE_MNC_COST if sc.basis == "value" else F.NOTE_UNITS)
     if sc.statuses:
         notes.append(item_tags.NOTE_STATUS_DRUGS_ONLY)
@@ -278,6 +289,7 @@ def _mnc_cached(sc: F.Scope, ver: tuple) -> dict:
         notes.append(F.NOTE_MONTHS)
     if sc.plants:
         notes.append(F.NOTE_RANKING)
+    notes += F.payer_pick_notes(sc)
     return {"scope": _echo(sc, names), "measures": measures, "groups": groups, "total": total,
             "by_unit": by_unit, "by_region": by_region, "list": item_tags.mnc_list_meta(),
             "notes": notes, "data_as_of": F._built_at()}
@@ -294,9 +306,11 @@ MNC_ITEM_FACETS = (tq.Facet("mnc_label", "MNC group"), tq.Facet("category", "Cat
 def formulary_mnc_items(request: Request, Plant: str = Query(None), Region: str = Query(None),
                         FY: str = Query(None), Month: str = Query(None), Type: str = Query(None),
                         Segment: str = Query(None), Payer: str = Query(None), Status: str = Query(None),
-                        Mnc: str = Query(None), Basis: str = Query(None)):
+                        Mnc: str = Query(None), Basis: str = Query(None), PayerGroup: str = Query(None),
+                        Item: str = Query(None), Manufacturer: str = Query(None), Generic: str = Query(None)):
     item_tags.require_built()
-    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis)
+    sc = _scope(Plant, Region, FY, Month, Type, Segment, Payer, Status, Mnc, Basis, PayerGroup, Item, Manufacturer,
+                Generic)
     return F.paged(request, _mnc_items_cached(sc, R.version()), sum_cols=F.ITEM_SUMS, facets=MNC_ITEM_FACETS,
                    scope=F.scope_chips(sc))
 

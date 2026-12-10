@@ -86,6 +86,18 @@ SALES_COLUMNS = {
     "payer1": "PAYER1",
     "manufacturer": "MANUFACTURERNAME",
 }
+# Read when the chosen sheet has them (PAYER1ID: or the companion line sheet beside it, see
+# COMPANION_KEY_COLUMNS); a month without them still builds. PAYER1ID is the HIS customer id of
+# the bill's payer (a company or scheme), not patient data: it keys the payer master by id.
+# STRENGTH is the item's strength, for the duplicate-molecule products.
+SALES_OPTIONAL_COLUMNS = {"payer1_id": "PAYER1ID", "strength": "STRENGTH"}
+# When PAYER1ID is on another sheet than HCG's worksheet (Aug-26: 'IP&OP Con Raw August 26'
+# beside 'IP&OP Con WS August 26'), it is taken by row position: these columns must be equal on
+# every row of the two sheets (after the same converters), else the build stops.
+COMPANION_KEY_COLUMNS = ("patient_type", "his_code", "material", "qty", "total_cost")
+# The line cache's schema: v2 adds payer1_id and strength. A cache written by an older reader is
+# refused (read_sidecar), so a --from-cache build never runs on lines without them.
+SALES_READER_VERSION = 2
 # HCG's own lookup columns in the worksheet — read ONLY to check our lookup against.
 HCG_CATEGORY_RE = re.compile(r"^FY \d\d-\d\d - CATEGORY$", re.I)
 HCG_PAYER_HEADER = "PAYER AS PER UPDATED MASTER SHEET AS PER CREDIT CONTROLE TEAM-NEW"
@@ -96,11 +108,22 @@ ITEM_MASTER_SHEET = "Sheet1"
 # The Item Master's code column: 'Material' in HCG's files to May-26, 'Material code' from the
 # June-26 re-issue (23-10-2026). Either is read; the first one a header holds wins.
 ITEM_MASTER_CODE_HEADERS = ("MATERIAL", "MATERIAL CODE")
-PAYER_MASTER_SHEET = "Sheet1"
+# The payer master workbook ('Customer VS Agreement data_Payer Master Nov 2026'): its sheets are
+# found by header, never by name or position. The id sheet ('Updated Payer data dump Frm HIS')
+# is the one sheet whose header holds all of PAYER_ID_HEADERS; the name sheet ('OLD Payer
+# Master', HCG's earlier master) holds PAYER_NAME_HEADERS and a PAYER_BUCKET_PREFIX column.
+PAYER_ID_HEADERS = {"unit": "UNIT CODE", "customer_id": "CUSTOMERID", "agreement_id": "AGREEMENTID",
+                    "customer_name": "CUSTOMERNAME", "group": "PAYER GROUP MAPPING",
+                    "category": "PAYER CATEGORY TYPE"}
+PAYER_NAME_HEADERS = ("CUSTOMERNAME",)
 PAYER_BUCKET_PREFIX = "FINAL AFTER DISCUSSION"   # 'Final after Discussion 5.2.2026'
+# HCG's Unit Code for units outside the dashboard: such rows are counted, never keyed.
+PAYER_UNIT_NONE = ("NILL",)
 
 HOSPITAL_MAP_FILE = "hospital_map.csv"
 PAYER_OVERRIDES_FILE = "payer_overrides.csv"
+# The category of a customer the payer master lists under both CASH(TPA) and GOV.
+PAYER_CATEGORY_CHOICES_FILE = "payer_category_choices.csv"
 # HCG's brand rules (Task 4): which class x payer x patient type each measure counts.
 BRAND_RULES_FILE = "brand_rules.csv"
 
@@ -115,7 +138,13 @@ RULE_BOOK = "formulary_rules"             # Task 4: every formulary item of each
 # and the lines whose cost price was blank. formulary_by_item stays drugs-only and cost-only:
 # the compliance views and their tests are built on exactly that grain.
 SALES_ITEMS = "sales_items"
-TABLES = (SUMMARY, BY_DOCTOR, BY_ITEM, DOCTOR_ITEM, RULE_BREACH, RULE_BOOK, SALES_ITEMS)
+# Every line (cash too) per payer: bucket, group, how it was matched, payer id and name. The
+# only table with payer_match, payer ids and names; the payer drill-down's last level.
+PAYERS = "formulary_payers"
+# The like-for-like product (molecule | strength | form | kind) of each drug sold in a month:
+# the duplicate-molecule groups.
+PRODUCTS = "formulary_products"
+TABLES = (SUMMARY, BY_DOCTOR, BY_ITEM, DOCTOR_ITEM, RULE_BREACH, RULE_BOOK, SALES_ITEMS, PAYERS, PRODUCTS)
 VALIDATION_FILE = "formulary_validation.json"
 
 # --- HCG's monthly PAN formulary-compliance MIS (app/etl/formulary/hcg_mis.py) ----------
@@ -146,7 +175,7 @@ MNC_VALIDATION_FILE = "mnc_validation.json"
 FORBIDDEN_COLUMNS = frozenset({
     "UHID", "PATNAME", "PATIENTNAME", "IP_OPNUMBER", "OPNUMBER", "SALESINVOICENO", "BILLNO",
     "BATCHCODE", "BATCHSERIALCODE", "ISSUECODE", "EXPIRYDATE", "SALES_DATE", "SALESDATE",
-    "PAYER1ID",
+    "PAYER1ID", "PAYER1_ID",
 })
 
 UNKNOWN_DOCTOR_ID = "UNKNOWN"

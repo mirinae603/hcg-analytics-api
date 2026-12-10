@@ -15,8 +15,9 @@ from tests.test_revenue_api import AUG, DR, KR, RAJKOT, data  # noqa: F401  (the
 MNC = {"100001": "mnc-immuno", "100009": "indian-immuno", "200001": "mnc-other", "300001": "mnc-other"}
 # Aug-26 at cost: 600 + 2000; 40; 200 + 100; not listed 150 + 0 + 0
 GROUPS = {"mnc-immuno": 2600.0, "indian-immuno": 40.0, "mnc-other": 300.0, "not-listed": 150.0}
-MEASURES = {"mnc-immuno": 2600.0, "indian-immuno": 40.0, "immuno-all": 2640.0, "mnc-incl-immuno": 2900.0,
-            "mnc-excl-immuno": 300.0}
+# Overall MNC products = the whole list (HCG 09-12): 2600 + 40 + 300
+MEASURES = {"overall-mnc": 2940.0, "mnc-immuno": 2600.0, "indian-immuno": 40.0, "immuno-all": 2640.0,
+            "mnc-other": 300.0}
 
 
 @pytest.fixture()
@@ -44,12 +45,26 @@ def test_groups_and_measures(client, mnc):
     assert sum(g["amount"] for g in d["groups"]) == d["total"]["amount"]
     m = {x["key"]: x for x in d["measures"]}
     assert {k: x["amount"] for k, x in m.items()} == MEASURES
-    assert m["mnc-incl-immuno"]["label"] == "Overall MNC (incl. MNC immunotherapy)"
-    assert m["mnc-excl-immuno"]["label"] == "MNC (excl. immunotherapy)"
-    assert [k for k, x in m.items() if x["to_confirm"]] == ["mnc-incl-immuno", "mnc-excl-immuno"]
+    assert list(m) == ["overall-mnc", "mnc-immuno", "indian-immuno", "immuno-all", "mnc-other"]   # HCG's order
+    assert m["overall-mnc"]["label"] == "Overall MNC products"
+    assert m["overall-mnc"]["groups"] == ["mnc-immuno", "indian-immuno", "mnc-other"]
+    assert m["mnc-other"]["label"] == "MNC (non-immunotherapy)"
+    assert not any("to_confirm" in x for x in m.values())
     assert m["immuno-all"]["share_pct"] == pytest.approx(2640 / 3090 * 100, abs=1e-4)
-    assert (m["mnc-excl-immuno"]["ip"], m["mnc-excl-immuno"]["op"], m["mnc-excl-immuno"]["items"]) == (100.0, 200.0, 2)
-    assert any("both readings" in n for n in d["notes"]) and any("Consumables on the list" in n for n in d["notes"])
+    assert (m["mnc-other"]["ip"], m["mnc-other"]["op"], m["mnc-other"]["items"]) == (100.0, 200.0, 2)
+    assert any("HCG's whole list" in n for n in d["notes"]) and any("Consumables on the list" in n for n in d["notes"])
+    assert not any("both readings" in n for n in d["notes"])
+
+
+def test_a_preset_stands_for_its_groups(client, mnc):
+    d = get(client, Month=AUG, Mnc="overall-mnc")
+    assert d["scope"]["mnc"] == ["mnc-immuno", "indian-immuno", "mnc-other"]
+    assert d["total"]["amount"] == 2940.0
+    assert get(client, Month=AUG, Mnc="immuno-all,mnc-other")["total"]["amount"] == 2940.0
+    m = get(client, "/formulary/meta")
+    assert m["mnc_presets"] == [
+        {"key": "overall-mnc", "label": "Overall MNC products", "groups": ["mnc-immuno", "indian-immuno", "mnc-other"]},
+        {"key": "immuno-all", "label": "Overall immunotherapy", "groups": ["mnc-immuno", "indian-immuno"]}]
     assert d["list"]["source_file"] == "LIST OF MNC.xlsx"
 
 
@@ -57,8 +72,8 @@ def test_units_and_regions_add_up(client, mnc):
     d = get(client, Month=AUG, Plant="HC05")
     units = {u["plant"]: u for u in d["by_unit"]}
     assert units[KR]["selected"] and not units[DR]["selected"]
-    assert units[KR]["measures"] == {"mnc-immuno": 600.0, "indian-immuno": 40.0, "immuno-all": 640.0,
-                                     "mnc-incl-immuno": 900.0, "mnc-excl-immuno": 300.0}
+    assert units[KR]["measures"] == {"overall-mnc": 940.0, "mnc-immuno": 600.0, "indian-immuno": 40.0,
+                                     "immuno-all": 640.0, "mnc-other": 300.0}
     assert (units[KR]["total"], units[DR]["total"], units[RAJKOT]["total"]) == (1090.0, 2000.0, 0.0)
     every = get(client, Month=AUG)
     for k in MEASURES:

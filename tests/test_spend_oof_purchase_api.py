@@ -580,7 +580,9 @@ _real = pytest.mark.skipif(not (_REAL / f"{PC.OOF}.parquet").exists() or
                            reason="purchase tables not built — run python -m app.etl.purchase")
 # HCG's Summary 'Margin Value Difference' (rupees and paise): KR, and every centre, Aug-26;
 # HCG's spend email rounds KR to 13,23,583. The cash & TPA loss is the email's KR Aug-26 line.
-KR_AUG_LOSS, ALL_AUG_LOSS, KR_AUG_CASH_LOSS = 1_323_582.58, 3_243_199.13, 7_808_324.11
+# KR's cash & TPA margin loss, id method 09-12 (was 7,808,324.11 on HCG's payer names: KR credit lines
+# whose payer id is GOV or not in HCG's payer master leave the cash & TPA figures)
+KR_AUG_LOSS, ALL_AUG_LOSS, KR_AUG_CASH_LOSS = 1_323_582.58, 3_243_199.13, 6_145_017.27
 
 
 @pytest.fixture()
@@ -632,13 +634,13 @@ def test_real_kr_cash_and_out_of_formulary_line(client, real):
 
 # ---------- v8: the formulary status of a purchase, regions, units ----------
 
-def test_status_applies_literally_on_out_of_formulary_purchases(client, data):
+def test_status_and_payer_group_are_named_not_applied_on_purchases(client, data):
+    """HCG 09-12: spend analysis splits by payer, not by formulary status; purchases have no payer."""
     plain = oof(client, Plant=KR, Month=AUG)
-    same = oof(client, Plant=KR, Month=AUG, Status="out-of-formulary,formulary")
-    assert same["headline"] == plain["headline"] and same["hcg"] == plain["hcg"]
-    none = oof(client, Plant=KR, Month=AUG, Status="formulary")
-    assert none["headline"]["purchase_value"] == 0.0 and none["hcg"] is None
-    assert any("out-of-formulary purchases only" in n for n in none["notes"])
+    given = oof(client, Plant=KR, Month=AUG, Status="formulary")
+    assert given["headline"] == plain["headline"] and given["hcg"] == plain["hcg"]
+    assert [n["filter"] for n in given["scope"]["not_applied"]] == ["Status"]
+    assert spend.WHY_STATUS_SPEND in given["notes"]
 
 
 def test_regions_and_units_on_purchases(client, data):

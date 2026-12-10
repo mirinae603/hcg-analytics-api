@@ -13,8 +13,14 @@ without HCG's workbooks:
                           'FY 26-27 - CATEGORY' column on 100% of lines in Jun, Jul and Aug.
   formulary_group(cls)    A formulary (incl. FORMULARYCONSUMABLE, HCG's rule), B out of
                           formulary, C non formulary, X not classified.
-  payer_bucket(...)       CASH (blank payer), else payer_overrides.csv, else the Payer
-                          Master's 'Final after Discussion' value of the FIRST row with that
+  resolve_payer_id(...)   a month whose sales carry PAYER1ID (from Aug-26): CASH for a blank
+                          payer, else (unit, PAYER1ID) -> the payer master's CUSTOMERID, then
+                          AGREEMENTID at the same unit (never by name, never across units): its
+                          'Payer Category Type' bucket and 'Payer Group Mapping' group; no match
+                          -> NOT IN PAYER MASTER, kept visible.
+  resolve_payer(...)      a month without PAYER1ID (Jun/Jul-26), HCG's name method: CASH
+                          (blank payer), else payer_overrides.csv, else the Payer Master's
+                          'Final after Discussion' value of the FIRST row with that
                           CUSTOMERNAME (HCG's lookup), else CASH(TPA) and reported.
   pooled_pct / mean_pct   compliance = A / (A + B); C is excluded. Always a ratio of sums.
 
@@ -53,7 +59,39 @@ LETTERS = ("P", "P-SCH", "SCH", "R", "R-OPD", "OPD", "P-OPD", "SCH-OPD", "CONSUM
 VERDICTS = ("breach", "watch", "info")
 
 CASH, CASH_TPA, GOV = "CASH", "CASH(TPA)", "GOV"
-PAYER_BUCKETS = (CASH, CASH_TPA, GOV)
+PAYER_BUCKETS = (CASH, CASH_TPA, GOV)              # the brand rules' and the name method's vocabulary
+NOT_IN_PAYER_MASTER = "NOT IN PAYER MASTER"
+# Every bucket a line can land in, in the payer splits' order.
+ALL_PAYER_BUCKETS = (*PAYER_BUCKETS, NOT_IN_PAYER_MASTER)
+# Payer groups the build writes itself (HCG's 'Payer Group Mapping' gives the others).
+CASH_GROUP = "Cash"
+NOT_IN_MASTER_GROUP = "Not in payer master"
+NO_ID_GROUP = "Group not available (no payer id)"
+# Their API keys' second part (payer_group_key); any other group is a slug of HCG's wording.
+FIXED_GROUP_SLUGS = {CASH_GROUP: "cash", NOT_IN_MASTER_GROUP: "not-in-master", NO_ID_GROUP: "no-id"}
+# How a line's payer was found (formulary_payers.payer_match, the validation report).
+MATCH_CASH = "cash"
+MATCH_CUSTOMER = "customer_id"
+MATCH_AGREEMENT = "agreement_id"
+MATCH_NO_ID = "no_id"
+MATCH_UNKNOWN_ID = "unknown_id"
+MATCH_CATEGORY_NA = "category_na"
+MATCH_CATEGORY_AMBIGUOUS = "category_ambiguous"
+MATCH_NAME_OVERRIDE = "name_override"
+MATCH_NAME_MASTER = "name_master"
+MATCH_NAME_UNMATCHED = "name_unmatched"
+MATCH_LABELS = {
+    MATCH_CASH: "Cash bill", MATCH_CUSTOMER: "Payer id", MATCH_AGREEMENT: "Agreement id at the unit",
+    MATCH_NO_ID: "Credit bill without a payer id", MATCH_UNKNOWN_ID: "Payer id not in the master at this unit",
+    MATCH_CATEGORY_NA: "Category #N/A in the payer master",
+    MATCH_CATEGORY_AMBIGUOUS: "Two categories in the payer master, none chosen",
+    MATCH_NAME_OVERRIDE: "By name (payer_overrides.csv)", MATCH_NAME_MASTER: "By name (no payer id this month)",
+    MATCH_NAME_UNMATCHED: "By name, not found (counted as TPA, HCG's rule)",
+}
+# A payer name holding a person's name (a title followed by a name), on norm_text: published
+# payer names are company names, so such a name is withheld (mask_payer_name).
+PERSON_TITLE_RE = re.compile(r"(?:^|[^A-Z])(?:DR|MR|MRS|MS|PROF)\.?\s+[A-Z]")
+MASKED_PAYER_NAME = "{group} payer {payer_id} (name withheld)"
 
 # Excel error cells as the two readers return them: openpyxl gives the error text,
 # pyxlsb gives the BIFF12 error byte in hex ('0x2a' is #N/A). Plus HCG's own 'N/A'.
@@ -197,6 +235,18 @@ def norm_bucket(v) -> Optional[str]:
     return s if s in PAYER_BUCKETS else None
 
 
+def norm_category(v) -> Optional[str]:
+    """The payer master's 'Payer Category Type': 'CASH(TPA)' / 'Cash (TPA)' -> CASH(TPA), 'GOV'
+    -> GOV; None for a blank or an Excel error cell (HCG's one '#N/A' row). Any other text is a
+    ValueError: a category the dashboard has no bucket for."""
+    if is_blank(v):
+        return None
+    b = norm_bucket(v)
+    if b in (CASH_TPA, GOV):
+        return b
+    raise ValueError(f"unknown Payer Category Type {v!r} (expected CASH(TPA) or GOV)")
+
+
 # --------------------------------------------------------------------------- #
 # Payer bucket
 # --------------------------------------------------------------------------- #
@@ -221,22 +271,68 @@ def override_bucket(key: str, period: str,
 
 def resolve_payer(payer1, period: str, master: Optional[Mapping[str, str]] = None,
                   overrides: Optional[Mapping[str, Sequence]] = None) -> tuple:
-    """(bucket, how) for one PAYER1 value. how: blank | override | master | unmatched."""
+    """HCG's name method: (bucket, match) for one PAYER1 value. match: MATCH_CASH (blank payer),
+    MATCH_NAME_OVERRIDE, MATCH_NAME_MASTER or MATCH_NAME_UNMATCHED (counted as CASH(TPA))."""
     if is_blank(payer1):
-        return CASH, "blank"
+        return CASH, MATCH_CASH
     k = payer_key(payer1)
     b = override_bucket(k, period, overrides or {})
     if b:
-        return b, "override"
+        return b, MATCH_NAME_OVERRIDE
     b = (master or {}).get(k)
     if b:
-        return b, "master"
-    return CASH_TPA, "unmatched"
+        return b, MATCH_NAME_MASTER
+    return CASH_TPA, MATCH_NAME_UNMATCHED
 
 
-def payer_bucket(payer1, period: str, master: Optional[Mapping[str, str]] = None,
-                 overrides: Optional[Mapping[str, Sequence]] = None) -> str:
-    return resolve_payer(payer1, period, master, overrides)[0]
+def resolve_payer_id(plant: str, payer1, payer1_id, book) -> tuple:
+    """The id method: (bucket, group, match, payer id, master name) for one sales line.
+
+    A blank PAYER1 is a cash bill (CASH, as the name method). Otherwise the line's payer id is
+    looked up at its own unit only — first as a CUSTOMERID, then as an AGREEMENTID — in `book`
+    (masters.PayerBook: `customers` and `agreements` keyed (plant, id), entries with .bucket,
+    .group, .name). Never by name and never at another unit. A credit line with no id, an id
+    the unit's rows do not hold, or an entry with no single category (HCG's '#N/A' row, or a
+    customer under CASH(TPA) and GOV with no choice made) is NOT IN PAYER MASTER, visible."""
+    if is_blank(payer1):
+        return CASH, CASH_GROUP, MATCH_CASH, None, None
+    pid = norm_code(payer1_id)
+    if pid is None:
+        return NOT_IN_PAYER_MASTER, NOT_IN_MASTER_GROUP, MATCH_NO_ID, None, None
+    for entries, match in ((book.customers, MATCH_CUSTOMER), (book.agreements, MATCH_AGREEMENT)):
+        e = entries.get((plant, pid))
+        if e is None:
+            continue
+        if e.bucket is not None:
+            return e.bucket, e.group, match, pid, e.name
+        why = MATCH_CATEGORY_NA if not e.categories else MATCH_CATEGORY_AMBIGUOUS
+        return NOT_IN_PAYER_MASTER, NOT_IN_MASTER_GROUP, why, pid, e.name
+    return NOT_IN_PAYER_MASTER, NOT_IN_MASTER_GROUP, MATCH_UNKNOWN_ID, pid, None
+
+
+def norm_group(v) -> Optional[str]:
+    """HCG's 'Payer Group Mapping' as written, whitespace collapsed ('Insurance(Tpa)'); None
+    when blank."""
+    if is_blank(v):
+        return None
+    return _WS.sub(" ", str(v)).strip()
+
+
+def payer_group_key(bucket: str, group: str) -> str:
+    """The API key of a payer group under its bucket: 'GOV:cghs', 'CASH(TPA):insurance-tpa',
+    'CASH:cash'. A group under two buckets (Corporate PSU) has a key per bucket."""
+    slug = FIXED_GROUP_SLUGS.get(group) or re.sub(r"[^a-z0-9]+", "-", group.lower()).strip("-")
+    return f"{bucket}:{slug}"
+
+
+def mask_payer_name(name, group, payer_id) -> Optional[str]:
+    """A payer name as it may be published: withheld (MASKED_PAYER_NAME) when it holds a
+    person's name (PERSON_TITLE_RE: 'Dr A Sample Trust'), else unchanged; None stays None."""
+    if name is None:
+        return None
+    if PERSON_TITLE_RE.search(norm_text(name)):
+        return MASKED_PAYER_NAME.format(group=group, payer_id=payer_id or "without id")
+    return name
 
 
 def first_row_buckets(rows: Iterable) -> tuple:

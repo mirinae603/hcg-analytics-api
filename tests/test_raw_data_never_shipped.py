@@ -25,6 +25,8 @@ MUST_NOT_SHIP = [
     "IP and OP sales/IP & OP Consolidated File August 26.xlsx",
     "master/9f2c/Formulary Compliance and Spend Analysis Dashboard data/"
     "Copy of Copy of Payer Master Final Sheet.xlsb",
+    "master/9f2c/Formulary Compliance and Spend Analysis Dashboard data/"
+    "Customer VS Agreement data_Payer Master Nov 2026.xlsx",
     ".cache/formulary/lines_2026-08.parquet",
     ".claude/worktrees/p1/master/9f2c/sales.xlsb",
     ".claude/worktrees/p1/.cache/formulary/lines_2026-08.parquet",
@@ -46,6 +48,11 @@ MUST_SHIP = [
     "app/data/formulary/formulary_rules.parquet",
     # revenue & margin and the sales export: /revenue/* answers 503 without it
     "app/data/formulary/sales_items.parquet",
+    # the payer drill-down's payers and the duplicate molecules' products: /formulary/payers and
+    # /spend/duplicates/* answer 503 without them; the dual-category payers' choices
+    "app/data/formulary/formulary_payers.parquet",
+    "app/data/formulary/formulary_products.parquet",
+    "app/data/reference/payer_category_choices.csv",
     "app/data/spend/brand_blocks.parquet",
     "app/data/reference/hospital_map.csv",
     "app/data/reference/payer_overrides.csv",

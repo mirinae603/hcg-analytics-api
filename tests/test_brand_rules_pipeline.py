@@ -69,11 +69,12 @@ def test_rule_classes_are_canonicalised(tmp_path):
 def test_measures_by_hand(ruled):
     rep = run(ruled)
     kr = rep["months"]["2026-08"]["brand_rules"]["kr"]
-    # line 1: GOV R 1000; line 7: GOV P 500; line 4: GOV P-OPD inpatient 400 (+ line 9 R-OPD, cost 0)
-    assert kr["restricted_scheme"] == {"cost": 1000.0, "lines": 1, "share_pct": pytest.approx(1000 / 2570 * 100, abs=1e-4)}
+    # line 1: GOV R 1000; line 7: GOV P 500; line 4: GOV P-OPD inpatient 400 (+ line 9 R-OPD, cost 0,
+    # GOV by its payer id since 09-12: was CASH(TPA) by the name method's first CGHS row)
+    assert kr["restricted_scheme"] == {"cost": 1000.0, "lines": 2, "share_pct": pytest.approx(1000 / 2570 * 100, abs=1e-4)}
     assert kr["preferred_scheme"]["cost"] == 500.0
     assert kr["oof_scheme"] == {"cost": 0.0, "lines": 0, "share_pct": 0.0}
-    assert kr["restricted_cash_tpa"]["cost"] == 0.0 and kr["restricted_cash_tpa"]["lines"] == 1    # line 9
+    assert kr["restricted_cash_tpa"] == {"cost": 0.0, "lines": 0, "share_pct": 0.0}
     assert kr["opd_brand_inpatient"]["cost"] == 400.0 and kr["opd_brand_inpatient"]["lines"] == 2
     al = rep["months"]["2026-08"]["brand_rules"]["all_hospitals"]
     assert al["restricted_cash_tpa"]["cost"] == 800.0                                            # line 11, DR
@@ -85,7 +86,7 @@ def test_per_doctor_table_holds_only_the_per_doctor_measures(ruled):
     run(ruled)
     b = tables(ruled)[C.RULE_BREACH]
     assert set(b["measure"]) == {"restricted_scheme", "preferred_scheme"}     # oof_scheme has no line
-    r = b[b["measure"] == "restricted_scheme"].iloc[0]
+    r = b[(b["measure"] == "restricted_scheme") & (b["material"] == "101001")].iloc[0]
     assert (r["plant"], r["doctor_id"], r["doctor_name"], r["material"], r["patient_type"], r["cost"]) == \
         ("HC05", "D1", "Dr A", "101001", "IP", 1000.0)
     p = b[b["measure"] == "preferred_scheme"].iloc[0]

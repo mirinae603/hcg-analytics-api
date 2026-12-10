@@ -1,5 +1,5 @@
 {
- "built_at": "2026-10-30T19:36:23+00:00",
+ "built_at": "2026-12-09T14:05:02+00:00",
  "generator": "python -m app.etl.formulary",
  "periods": [
   "2026-06",
@@ -7,12 +7,14 @@
   "2026-08"
  ],
  "latest": "2026-08",
+ "warnings": [],
  "rules": {
   "category": "first digit of MATERIALCODE: 1 Onco Drugs, 2 Other Drugs, 3 Consumables",
   "formulary_class": "same month's Item Master: FORMULARY+Category | NON FORMULARY | OUT OF FORMULARY | NOT IN MASTER",
   "groups": "A = class starting FORMULARY, B = OUT OF FORMULARY, C = NON FORMULARY",
   "compliance": "pooled = A/(A+B) over drugs; mean = average of the onco and non-onco ratios; ratio of sums, never an average of percentages",
-  "payer": "blank -> CASH; payer_overrides.csv; Payer Master first row by CUSTOMERNAME; else CASH(TPA)"
+  "payer": "id months: (plant, PAYER1ID) -> payer master CUSTOMERID, then AGREEMENTID at the same unit; never by name; no match -> NOT IN PAYER MASTER; blank payer -> CASH. Months without PAYER1ID: blank -> CASH; payer_overrides.csv; Payer Master 'Final after Discussion' first row by CUSTOMERNAME; else CASH(TPA)",
+  "payer_group": "the payer master's 'Payer Group Mapping' of the matched row; Cash for a cash bill; 'Not in payer master'; 'Group not available (no payer id)' in a month matched by name"
  },
  "brand_rules": [
   {
@@ -147,11 +149,136 @@
   }
  ],
  "payer_master": {
-  "file": "Copy of Copy of Payer Master Final Sheet.xlsb",
-  "rows": 2586,
+  "file": "Customer VS Agreement data_Payer Master Nov 2026.xlsx",
+  "id_sheet": "Updated Payer data dump Frm HIS",
+  "name_sheet": "OLD Payer Master",
+  "rows": 2107,
+  "customers": 1372,
+  "agreements": 2106,
+  "report": {
+   "duplicates": 1,
+   "nill_rows": 643,
+   "na_rows": 1,
+   "category_na": [
+    {
+     "plant": "HC38",
+     "customer_id": "8786",
+     "name": "Cheif Minister Medical Relief Fund",
+     "group": "Govt Schemes"
+    }
+   ],
+   "dual_category": [
+    {
+     "plant": "HC33",
+     "customer_id": "69866",
+     "name": "Mumbai Port Authority",
+     "categories": [
+      "CASH(TPA)",
+      "GOV"
+     ],
+     "choice": "CASH(TPA)"
+    },
+    {
+     "plant": "HO01",
+     "customer_id": "14834",
+     "name": "Oil and Natural Gas Corporation Ltd",
+     "categories": [
+      "CASH(TPA)",
+      "GOV"
+     ],
+     "choice": "GOV"
+    },
+    {
+     "plant": "HO01",
+     "customer_id": "33260",
+     "name": "GACL",
+     "categories": [
+      "CASH(TPA)",
+      "GOV"
+     ],
+     "choice": "CASH(TPA)"
+    }
+   ],
+   "id_overlap": 88,
+   "groups": [
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Corporate PSU",
+     "customers": 153
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Corporate PVT",
+     "customers": 347
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Govt Schemes",
+     "customers": 1
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Govt-Others",
+     "customers": 55
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Individuals",
+     "customers": 8
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "Insurance(Tpa)",
+     "customers": 576
+    },
+    {
+     "bucket": "CASH(TPA)",
+     "group": "International Credit",
+     "customers": 28
+    },
+    {
+     "bucket": "GOV",
+     "group": "CGHS",
+     "customers": 17
+    },
+    {
+     "bucket": "GOV",
+     "group": "Corporate PSU",
+     "customers": 53
+    },
+    {
+     "bucket": "GOV",
+     "group": "ECHS",
+     "customers": 16
+    },
+    {
+     "bucket": "GOV",
+     "group": "ESIC",
+     "customers": 15
+    },
+    {
+     "bucket": "GOV",
+     "group": "Govt Schemes",
+     "customers": 81
+    },
+    {
+     "bucket": "GOV",
+     "group": "Govt-Others",
+     "customers": 21
+    },
+    {
+     "bucket": "NOT IN PAYER MASTER",
+     "group": "Govt Schemes",
+     "customers": 1
+    }
+   ],
+   "choices_not_needed": []
+  },
+  "rule": "id months: (unit, PAYER1ID) -> CUSTOMERID, then AGREEMENTID at the same unit",
+  "name_rule": "first row in sheet order per normalised CUSTOMERNAME",
+  "name_rows": 2586,
   "bucket_column": "FINAL AFTER DISCUSSION 5.2.2026",
   "names": 1203,
-  "rule": "first row in sheet order per normalised CUSTOMERNAME",
   "conflicting_names": [
    {
     "name": "CENTRAL GOVERNMENT HEALTH SCHEME (CGHS)",
@@ -170,7 +297,24 @@
     }
    }
   ],
-  "overrides": 15
+  "overrides": 15,
+  "category_choices": [
+   {
+    "plant": "HC33",
+    "customer_id": "69866",
+    "bucket": "CASH(TPA)"
+   },
+   {
+    "plant": "HO01",
+    "customer_id": "14834",
+    "bucket": "GOV"
+   },
+   {
+    "plant": "HO01",
+    "customer_id": "33260",
+    "bucket": "CASH(TPA)"
+   }
+  ]
  },
  "hospital_map": {
   "file": "hospital_map.csv",
@@ -196,7 +340,7 @@
      "IP": 720406,
      "OP": 119530
     },
-    "extracted_at": "2026-10-09T19:49:57+00:00"
+    "extracted_at": "2026-12-09T09:39:15+00:00"
    },
    "published": {
     "lines": 839936,
@@ -224,28 +368,310 @@
     "names_differ_from_map": []
    },
    "payers": {
-    "by_source": {
-     "blank": {
+    "method": "name",
+    "id_source": null,
+    "by_match": {
+     "cash": {
+      "label": "Cash bill",
       "lines": 321140,
       "cost": 178496919.84,
-      "names": 1
+      "ids": 0
      },
-     "master": {
+     "name_master": {
+      "label": "By name (no payer id this month)",
       "lines": 485625,
       "cost": 355410473.77,
-      "names": 400
+      "ids": 0
      },
-     "override": {
+     "name_override": {
+      "label": "By name (payer_overrides.csv)",
       "lines": 25128,
       "cost": 10652530.2,
-      "names": 9
+      "ids": 0
      },
-     "unmatched": {
+     "name_unmatched": {
+      "label": "By name, not found (counted as TPA, HCG's rule)",
       "lines": 8043,
       "cost": 8981087.41,
-      "names": 39
+      "ids": 0
      }
     },
+    "credit": {
+     "lines": 518796,
+     "cost": 375044091.38
+    },
+    "by_unit": [
+     {
+      "plant": "AH01",
+      "credit_lines": 15631,
+      "credit_cost": 15758042.78,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC05",
+      "credit_lines": 69772,
+      "credit_cost": 79131601.81,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC06",
+      "credit_lines": 7898,
+      "credit_cost": 8858499.81,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC13",
+      "credit_lines": 50368,
+      "credit_cost": 28167474.56,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC16",
+      "credit_lines": 28600,
+      "credit_cost": 13037841.2,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC17",
+      "credit_lines": 27622,
+      "credit_cost": 43687627.16,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC22",
+      "credit_lines": 36729,
+      "credit_cost": 12021134.78,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC24",
+      "credit_lines": 10297,
+      "credit_cost": 11957398.75,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC25",
+      "credit_lines": 11530,
+      "credit_cost": 3790281.37,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC26",
+      "credit_lines": 8923,
+      "credit_cost": 2656069.44,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC27",
+      "credit_lines": 30513,
+      "credit_cost": 13078397.62,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC31",
+      "credit_lines": 28968,
+      "credit_cost": 18529439.37,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC32",
+      "credit_lines": 32015,
+      "credit_cost": 19014124.27,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC33",
+      "credit_lines": 3578,
+      "credit_cost": 4507190.91,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC35",
+      "credit_lines": 4019,
+      "credit_cost": 1927944.34,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC38",
+      "credit_lines": 23779,
+      "credit_cost": 34964123.68,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC40",
+      "credit_lines": 397,
+      "credit_cost": 120646.77,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HE01",
+      "credit_lines": 27346,
+      "credit_cost": 19323592.31,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HM01",
+      "credit_lines": 8398,
+      "credit_cost": 9866959.35,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "credit_lines": 20888,
+      "credit_cost": 15091562.45,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HS01",
+      "credit_lines": 41365,
+      "credit_cost": 12687048.0,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "SH01",
+      "credit_lines": 30160,
+      "credit_cost": 6867090.65,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     }
+    ],
+    "not_in_master": [],
+    "not_in_master_total": {
+     "lines": 0,
+     "cost": 0.0,
+     "payers": 0
+    },
+    "by_group": [
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Group not available (no payer id)",
+      "lines": 167943,
+      "cost": 173062254.32,
+      "share_of_credit_pct": 46.14
+     },
+     {
+      "bucket": "GOV",
+      "group": "Group not available (no payer id)",
+      "lines": 350853,
+      "cost": 201981837.06,
+      "share_of_credit_pct": 53.86
+     }
+    ],
+    "moved_from_name_method": [],
+    "category_choices_used": [
+     {
+      "plant": "HC33",
+      "customer_id": "69866",
+      "name": "Mumbai Port Authority",
+      "bucket": "CASH(TPA)",
+      "lines": 0,
+      "cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "14834",
+      "name": "Oil and Natural Gas Corporation Ltd",
+      "bucket": "GOV",
+      "lines": 0,
+      "cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "33260",
+      "name": "GACL",
+      "bucket": "CASH(TPA)",
+      "lines": 0,
+      "cost": 0.0
+     }
+    ],
+    "overrides_vs_ids": [],
     "unmatched_names": 39,
     "unmatched_top50": [
      {
@@ -455,7 +881,231 @@
       "lines": 1350,
       "cost": 241937.14
      }
-    ]
+    ],
+    "reconcile": {
+     "rows": 2835,
+     "lines": 839936,
+     "cost_diff_vs_summary": 0.0,
+     "mrp_diff_vs_summary": 0.0,
+     "rounding_allowance": 21.07
+    }
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "kr": {
+     "restricted": 4478363.26,
+     "preferred": 550285.66,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 4478363.26,
+       "lines": 1120,
+       "share_pct": 4.1311
+      },
+      "preferred_scheme": {
+       "cost": 550285.66,
+       "lines": 626,
+       "share_pct": 0.5076
+      },
+      "oof_scheme": {
+       "cost": 14713.0,
+       "lines": 70,
+       "share_pct": 0.0136
+      },
+      "restricted_cash_tpa": {
+       "cost": 46126104.47,
+       "lines": 14429,
+       "share_pct": 42.5495
+      },
+      "opd_brand_inpatient": {
+       "cost": 1458463.7,
+       "lines": 2857,
+       "share_pct": 1.3454
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 1767213.91,
+       "lines": 588,
+       "share_pct": 1.6302
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 4165351.68,
+        "lines": 75,
+        "share_pct": 4.3977
+       },
+       "preferred_scheme": {
+        "cost": 420709.98,
+        "lines": 128,
+        "share_pct": 0.4442
+       },
+       "oof_scheme": {
+        "cost": 6210.0,
+        "lines": 15,
+        "share_pct": 0.0066
+       },
+       "restricted_cash_tpa": {
+        "cost": 41801380.98,
+        "lines": 874,
+        "share_pct": 44.1326
+       },
+       "opd_brand_inpatient": {
+        "cost": 956107.85,
+        "lines": 327,
+        "share_pct": 1.0094
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 1758421.33,
+        "lines": 557,
+        "share_pct": 1.8565
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 313011.58,
+        "lines": 1045,
+        "share_pct": 2.2867
+       },
+       "preferred_scheme": {
+        "cost": 129575.68,
+        "lines": 498,
+        "share_pct": 0.9466
+       },
+       "oof_scheme": {
+        "cost": 8503.0,
+        "lines": 55,
+        "share_pct": 0.0621
+       },
+       "restricted_cash_tpa": {
+        "cost": 4324723.49,
+        "lines": 13555,
+        "share_pct": 31.5948
+       },
+       "opd_brand_inpatient": {
+        "cost": 502355.85,
+        "lines": 2530,
+        "share_pct": 3.67
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 8792.58,
+        "lines": 31,
+        "share_pct": 0.0642
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 45336600.94,
+      "CASH(TPA)": 65339915.48,
+      "GOV": 13791686.33
+     }
+    },
+    "all_hospitals": {
+     "restricted": 30693473.92,
+     "preferred": 10256114.62,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 30693473.92,
+       "lines": 26802,
+       "share_pct": 6.6023
+      },
+      "preferred_scheme": {
+       "cost": 10256114.62,
+       "lines": 26936,
+       "share_pct": 2.2061
+      },
+      "oof_scheme": {
+       "cost": 1573162.15,
+       "lines": 11958,
+       "share_pct": 0.3384
+      },
+      "restricted_cash_tpa": {
+       "cost": 113201932.16,
+       "lines": 52205,
+       "share_pct": 24.3501
+      },
+      "opd_brand_inpatient": {
+       "cost": 7748009.34,
+       "lines": 20807,
+       "share_pct": 1.6666
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 6184759.08,
+       "lines": 4269,
+       "share_pct": 1.3304
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 27367154.73,
+        "lines": 1173,
+        "share_pct": 7.1461
+       },
+       "preferred_scheme": {
+        "cost": 6674055.03,
+        "lines": 2870,
+        "share_pct": 1.7427
+       },
+       "oof_scheme": {
+        "cost": 282835.09,
+        "lines": 289,
+        "share_pct": 0.0739
+       },
+       "restricted_cash_tpa": {
+        "cost": 95053158.55,
+        "lines": 2300,
+        "share_pct": 24.8204
+       },
+       "opd_brand_inpatient": {
+        "cost": 4863097.77,
+        "lines": 2073,
+        "share_pct": 1.2699
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 5928941.46,
+        "lines": 3393,
+        "share_pct": 1.5482
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 3326319.19,
+        "lines": 25629,
+        "share_pct": 4.06
+       },
+       "preferred_scheme": {
+        "cost": 3582059.59,
+        "lines": 24066,
+        "share_pct": 4.3722
+       },
+       "oof_scheme": {
+        "cost": 1290327.06,
+        "lines": 11669,
+        "share_pct": 1.5749
+       },
+       "restricted_cash_tpa": {
+        "cost": 18148773.61,
+        "lines": 49905,
+        "share_pct": 22.152
+       },
+       "opd_brand_inpatient": {
+        "cost": 2884911.57,
+        "lines": 18734,
+        "share_pct": 3.5213
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 255817.62,
+        "lines": 876,
+        "share_pct": 0.3122
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 178496919.84,
+      "CASH(TPA)": 173062254.32,
+      "GOV": 201981837.06
+     }
+    }
    },
    "agreement": {
     "category": {
@@ -654,6 +1304,201 @@
      "top_differences": []
     },
     "payer": {
+     "lines": 839936,
+     "lines_agree": 839936,
+     "lines_pct": 100.0,
+     "cost": 553541011.22,
+     "cost_agree": 553541011.22,
+     "cost_pct": 100.0,
+     "by_hospital": {
+      "APONG": {
+       "lines": 9756,
+       "lines_agree": 9756,
+       "lines_pct": 100.0,
+       "cost": 2843768.94,
+       "cost_agree": 2843768.94,
+       "cost_pct": 100.0
+      },
+      "APVHM": {
+       "lines": 39797,
+       "lines_agree": 39797,
+       "lines_pct": 100.0,
+       "cost": 16731878.1,
+       "cost_agree": 16731878.1,
+       "cost_pct": 100.0
+      },
+      "APVSP": {
+       "lines": 40460,
+       "lines_agree": 40460,
+       "lines_pct": 100.0,
+       "cost": 24882593.68,
+       "cost_agree": 24882593.68,
+       "cost_pct": 100.0
+      },
+      "GJHCA": {
+       "lines": 75473,
+       "lines_agree": 75473,
+       "lines_pct": 100.0,
+       "cost": 55009346.46,
+       "cost_agree": 55009346.46,
+       "cost_pct": 100.0
+      },
+      "GJHHB": {
+       "lines": 54001,
+       "lines_agree": 54001,
+       "lines_pct": 100.0,
+       "cost": 17277995.5,
+       "cost_agree": 17277995.5,
+       "cost_pct": 100.0
+      },
+      "GJHHR": {
+       "lines": 57897,
+       "lines_agree": 57897,
+       "lines_pct": 100.0,
+       "cost": 17386324.48,
+       "cost_agree": 17386324.48,
+       "cost_pct": 100.0
+      },
+      "GJHMS": {
+       "lines": 42806,
+       "lines_agree": 42806,
+       "lines_pct": 100.0,
+       "cost": 18240970.18,
+       "cost_agree": 18240970.18,
+       "cost_pct": 100.0
+      },
+      "GJVAD": {
+       "lines": 31475,
+       "lines_agree": 31475,
+       "lines_pct": 100.0,
+       "cost": 21296695.49,
+       "cost_agree": 21296695.49,
+       "cost_pct": 100.0
+      },
+      "JHRNC": {
+       "lines": 32420,
+       "lines_agree": 32420,
+       "lines_pct": 100.0,
+       "cost": 45081693.91,
+       "cost_agree": 45081693.91,
+       "cost_pct": 100.0
+      },
+      "KABHD": {
+       "lines": 12332,
+       "lines_agree": 12332,
+       "lines_pct": 100.0,
+       "cost": 12452890.33,
+       "cost_agree": 12452890.33,
+       "cost_pct": 100.0
+      },
+      "KABHK": {
+       "lines": 121084,
+       "lines_agree": 121084,
+       "lines_pct": 100.0,
+       "cost": 124468202.75,
+       "cost_agree": 124468202.75,
+       "cost_pct": 100.0
+      },
+      "KABHN": {
+       "lines": 9350,
+       "lines_agree": 9350,
+       "lines_pct": 100.0,
+       "cost": 5308069.44,
+       "cost_agree": 5308069.44,
+       "cost_pct": 100.0
+      },
+      "KAGLB": {
+       "lines": 19285,
+       "lines_agree": 19285,
+       "lines_pct": 100.0,
+       "cost": 7846256.11,
+       "cost_agree": 7846256.11,
+       "cost_pct": 100.0
+      },
+      "KAHHS": {
+       "lines": 62984,
+       "lines_agree": 62984,
+       "lines_pct": 100.0,
+       "cost": 13745509.87,
+       "cost_agree": 13745509.87,
+       "cost_pct": 100.0
+      },
+      "KAHUN": {
+       "lines": 15565,
+       "lines_agree": 15565,
+       "lines_pct": 100.0,
+       "cost": 14137825.8,
+       "cost_agree": 14137825.8,
+       "cost_pct": 100.0
+      },
+      "MHHAC": {
+       "lines": 25010,
+       "lines_agree": 25010,
+       "lines_pct": 100.0,
+       "cost": 21689013.78,
+       "cost_agree": 21689013.78,
+       "cost_pct": 100.0
+      },
+      "MHHIK": {
+       "lines": 5770,
+       "lines_agree": 5770,
+       "lines_pct": 100.0,
+       "cost": 7163921.88,
+       "cost_agree": 7163921.88,
+       "cost_pct": 100.0
+      },
+      "MHHNC": {
+       "lines": 38691,
+       "lines_agree": 38691,
+       "lines_pct": 100.0,
+       "cost": 44644832.32,
+       "cost_agree": 44644832.32,
+       "cost_pct": 100.0
+      },
+      "MPIDR": {
+       "lines": 13184,
+       "lines_agree": 13184,
+       "lines_pct": 100.0,
+       "cost": 4426177.46,
+       "cost_agree": 4426177.46,
+       "cost_pct": 100.0
+      },
+      "MPRAT": {
+       "lines": 18,
+       "lines_agree": 18,
+       "lines_pct": 100.0,
+       "cost": 874.42,
+       "cost_agree": 874.42,
+       "cost_pct": 100.0
+      },
+      "ODCHP": {
+       "lines": 58021,
+       "lines_agree": 58021,
+       "lines_pct": 100.0,
+       "cost": 30917946.97,
+       "cost_agree": 30917946.97,
+       "cost_pct": 100.0
+      },
+      "RJHMC": {
+       "lines": 40931,
+       "lines_agree": 40931,
+       "lines_pct": 100.0,
+       "cost": 26000494.14,
+       "cost_agree": 26000494.14,
+       "cost_pct": 100.0
+      },
+      "WBKHE": {
+       "lines": 33626,
+       "lines_agree": 33626,
+       "lines_pct": 100.0,
+       "cost": 21987729.21,
+       "cost_agree": 21987729.21,
+       "cost_pct": 100.0
+      }
+     },
+     "top_differences": []
+    },
+    "payer_name_method": {
      "lines": 839936,
      "lines_agree": 839936,
      "lines_pct": 100.0,
@@ -1146,6 +1991,7 @@
     "reconciliation": []
    },
    "warnings": [
+    "no sheet carries PAYER1ID: payers matched by name (the Jun/Jul method); payer group not available",
     "39 payer names are in neither the Payer Master nor payer_overrides.csv (8,043 lines, cost 8,981,087.41); counted as CASH(TPA)",
     "segment agrees with HCG's column on 99.9999% of lines / 99.9988% of cost (reported, not an error)",
     "483 lines have a blank cost price (MRP 175,029.58); counted as cost 0, as HCG's sheet does"
@@ -1163,7 +2009,7 @@
     "qty_diff_vs_summary": 0.0,
     "rounding_allowance": 264.97
    },
-   "built_at": "2026-10-30T19:36:16+00:00"
+   "built_at": "2026-12-09T14:04:55+00:00"
   },
   "2026-07": {
    "period": "2026-07",
@@ -1184,7 +2030,7 @@
      "IP": 753734,
      "OP": 126707
     },
-    "extracted_at": "2026-10-09T19:51:51+00:00"
+    "extracted_at": "2026-12-09T09:41:20+00:00"
    },
    "published": {
     "lines": 880441,
@@ -1212,28 +2058,310 @@
     "names_differ_from_map": []
    },
    "payers": {
-    "by_source": {
-     "blank": {
+    "method": "name",
+    "id_source": null,
+    "by_match": {
+     "cash": {
+      "label": "Cash bill",
       "lines": 339354,
       "cost": 182418624.83,
-      "names": 1
+      "ids": 0
      },
-     "master": {
+     "name_master": {
+      "label": "By name (no payer id this month)",
       "lines": 505592,
       "cost": 371726237.45,
-      "names": 398
+      "ids": 0
      },
-     "override": {
+     "name_override": {
+      "label": "By name (payer_overrides.csv)",
       "lines": 25009,
       "cost": 12074329.69,
-      "names": 9
+      "ids": 0
      },
-     "unmatched": {
+     "name_unmatched": {
+      "label": "By name, not found (counted as TPA, HCG's rule)",
       "lines": 10486,
       "cost": 15019106.41,
-      "names": 43
+      "ids": 0
      }
     },
+    "credit": {
+     "lines": 541087,
+     "cost": 398819673.55
+    },
+    "by_unit": [
+     {
+      "plant": "AH01",
+      "credit_lines": 18327,
+      "credit_cost": 17964278.11,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC05",
+      "credit_lines": 69504,
+      "credit_cost": 90275630.76,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC06",
+      "credit_lines": 10188,
+      "credit_cost": 11601903.25,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC13",
+      "credit_lines": 57035,
+      "credit_cost": 29304582.11,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC16",
+      "credit_lines": 29568,
+      "credit_cost": 10967198.65,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC17",
+      "credit_lines": 29344,
+      "credit_cost": 41777456.21,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC22",
+      "credit_lines": 37109,
+      "credit_cost": 12234264.33,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC24",
+      "credit_lines": 11331,
+      "credit_cost": 12120029.01,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC25",
+      "credit_lines": 12260,
+      "credit_cost": 3922332.29,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC26",
+      "credit_lines": 9375,
+      "credit_cost": 3065302.73,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC27",
+      "credit_lines": 29299,
+      "credit_cost": 12612414.1,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC31",
+      "credit_lines": 30495,
+      "credit_cost": 23631546.77,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC32",
+      "credit_lines": 31037,
+      "credit_cost": 19063768.41,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC33",
+      "credit_lines": 2300,
+      "credit_cost": 2271471.19,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC35",
+      "credit_lines": 3659,
+      "credit_cost": 1999907.96,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC38",
+      "credit_lines": 21764,
+      "credit_cost": 30716331.36,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC40",
+      "credit_lines": 1910,
+      "credit_cost": 1259587.39,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HE01",
+      "credit_lines": 28338,
+      "credit_cost": 23505757.2,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HM01",
+      "credit_lines": 9374,
+      "credit_cost": 11383823.09,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "credit_lines": 21107,
+      "credit_cost": 17647895.13,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HS01",
+      "credit_lines": 42157,
+      "credit_cost": 12030426.32,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "SH01",
+      "credit_lines": 35606,
+      "credit_cost": 9463767.18,
+      "matched_lines": 0,
+      "matched_cost": 0.0,
+      "matched_lines_pct": 0.0,
+      "matched_cost_pct": 0.0,
+      "not_in_master_cost": 0.0
+     }
+    ],
+    "not_in_master": [],
+    "not_in_master_total": {
+     "lines": 0,
+     "cost": 0.0,
+     "payers": 0
+    },
+    "by_group": [
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Group not available (no payer id)",
+      "lines": 177087,
+      "cost": 186646120.16,
+      "share_of_credit_pct": 46.8
+     },
+     {
+      "bucket": "GOV",
+      "group": "Group not available (no payer id)",
+      "lines": 364000,
+      "cost": 212173553.39,
+      "share_of_credit_pct": 53.2
+     }
+    ],
+    "moved_from_name_method": [],
+    "category_choices_used": [
+     {
+      "plant": "HC33",
+      "customer_id": "69866",
+      "name": "Mumbai Port Authority",
+      "bucket": "CASH(TPA)",
+      "lines": 0,
+      "cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "14834",
+      "name": "Oil and Natural Gas Corporation Ltd",
+      "bucket": "GOV",
+      "lines": 0,
+      "cost": 0.0
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "33260",
+      "name": "GACL",
+      "bucket": "CASH(TPA)",
+      "lines": 0,
+      "cost": 0.0
+     }
+    ],
+    "overrides_vs_ids": [],
     "unmatched_names": 43,
     "unmatched_top50": [
      {
@@ -1463,7 +2591,231 @@
       "lines": 1012,
       "cost": 219474.35
      }
-    ]
+    ],
+    "reconcile": {
+     "rows": 2938,
+     "lines": 880441,
+     "cost_diff_vs_summary": 0.0,
+     "mrp_diff_vs_summary": 0.0,
+     "rounding_allowance": 21.625
+    }
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "kr": {
+     "restricted": 4752806.16,
+     "preferred": 571193.43,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 4752806.16,
+       "lines": 1331,
+       "share_pct": 3.9479
+      },
+      "preferred_scheme": {
+       "cost": 571193.43,
+       "lines": 689,
+       "share_pct": 0.4745
+      },
+      "oof_scheme": {
+       "cost": 20684.16,
+       "lines": 102,
+       "share_pct": 0.0172
+      },
+      "restricted_cash_tpa": {
+       "cost": 53790971.02,
+       "lines": 14419,
+       "share_pct": 44.6809
+      },
+      "opd_brand_inpatient": {
+       "cost": 1603291.73,
+       "lines": 3182,
+       "share_pct": 1.3318
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 1714602.77,
+       "lines": 674,
+       "share_pct": 1.4242
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 4454147.12,
+        "lines": 103,
+        "share_pct": 4.103
+       },
+       "preferred_scheme": {
+        "cost": 337975.15,
+        "lines": 123,
+        "share_pct": 0.3113
+       },
+       "oof_scheme": {
+        "cost": 6580.0,
+        "lines": 12,
+        "share_pct": 0.0061
+       },
+       "restricted_cash_tpa": {
+        "cost": 50014844.44,
+        "lines": 1492,
+        "share_pct": 46.072
+       },
+       "opd_brand_inpatient": {
+        "cost": 1014963.2,
+        "lines": 321,
+        "share_pct": 0.935
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 1709906.54,
+        "lines": 569,
+        "share_pct": 1.5751
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 298659.04,
+        "lines": 1228,
+        "share_pct": 2.5243
+       },
+       "preferred_scheme": {
+        "cost": 233218.28,
+        "lines": 566,
+        "share_pct": 1.9712
+       },
+       "oof_scheme": {
+        "cost": 14104.16,
+        "lines": 90,
+        "share_pct": 0.1192
+       },
+       "restricted_cash_tpa": {
+        "cost": 3776126.58,
+        "lines": 12927,
+        "share_pct": 31.9164
+       },
+       "opd_brand_inpatient": {
+        "cost": 588328.53,
+        "lines": 2861,
+        "share_pct": 4.9726
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 4696.23,
+        "lines": 105,
+        "share_pct": 0.0397
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 46225722.43,
+      "CASH(TPA)": 75115068.0,
+      "GOV": 15160562.76
+     }
+    },
+    "all_hospitals": {
+     "restricted": 34899985.93,
+     "preferred": 10976940.99,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 34899985.93,
+       "lines": 27052,
+       "share_pct": 7.0906
+      },
+      "preferred_scheme": {
+       "cost": 10976940.99,
+       "lines": 25577,
+       "share_pct": 2.2302
+      },
+      "oof_scheme": {
+       "cost": 1628331.58,
+       "lines": 12042,
+       "share_pct": 0.3308
+      },
+      "restricted_cash_tpa": {
+       "cost": 124841122.95,
+       "lines": 55106,
+       "share_pct": 25.3639
+      },
+      "opd_brand_inpatient": {
+       "cost": 8260342.3,
+       "lines": 21328,
+       "share_pct": 1.6782
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 6336711.32,
+       "lines": 4338,
+       "share_pct": 1.2874
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 31110672.19,
+        "lines": 1280,
+        "share_pct": 7.733
+       },
+       "preferred_scheme": {
+        "cost": 6655728.38,
+        "lines": 2650,
+        "share_pct": 1.6544
+       },
+       "oof_scheme": {
+        "cost": 197527.08,
+        "lines": 273,
+        "share_pct": 0.0491
+       },
+       "restricted_cash_tpa": {
+        "cost": 107255815.54,
+        "lines": 2969,
+        "share_pct": 26.6599
+       },
+       "opd_brand_inpatient": {
+        "cost": 5134804.76,
+        "lines": 2150,
+        "share_pct": 1.2763
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 6170981.75,
+        "lines": 3537,
+        "share_pct": 1.5339
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 3789313.74,
+        "lines": 25772,
+        "share_pct": 4.2155
+       },
+       "preferred_scheme": {
+        "cost": 4321212.61,
+        "lines": 22927,
+        "share_pct": 4.8072
+       },
+       "oof_scheme": {
+        "cost": 1430804.5,
+        "lines": 11769,
+        "share_pct": 1.5917
+       },
+       "restricted_cash_tpa": {
+        "cost": 17585307.41,
+        "lines": 52137,
+        "share_pct": 19.5632
+       },
+       "opd_brand_inpatient": {
+        "cost": 3125537.54,
+        "lines": 19178,
+        "share_pct": 3.4771
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 165729.57,
+        "lines": 801,
+        "share_pct": 0.1844
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 182418624.83,
+      "CASH(TPA)": 186646120.16,
+      "GOV": 212173553.39
+     }
+    }
    },
    "agreement": {
     "category": {
@@ -1662,6 +3014,201 @@
      "top_differences": []
     },
     "payer": {
+     "lines": 880441,
+     "lines_agree": 880441,
+     "lines_pct": 100.0,
+     "cost": 581238298.38,
+     "cost_agree": 581238298.38,
+     "cost_pct": 100.0,
+     "by_hospital": {
+      "APONG": {
+       "lines": 10543,
+       "lines_agree": 10543,
+       "lines_pct": 100.0,
+       "cost": 3291207.02,
+       "cost_agree": 3291207.02,
+       "cost_pct": 100.0
+      },
+      "APVHM": {
+       "lines": 38286,
+       "lines_agree": 38286,
+       "lines_pct": 100.0,
+       "cost": 16171986.42,
+       "cost_agree": 16171986.42,
+       "cost_pct": 100.0
+      },
+      "APVSP": {
+       "lines": 38244,
+       "lines_agree": 38244,
+       "lines_pct": 100.0,
+       "cost": 24779220.16,
+       "cost_agree": 24779220.16,
+       "cost_pct": 100.0
+      },
+      "GJHCA": {
+       "lines": 79555,
+       "lines_agree": 79555,
+       "lines_pct": 100.0,
+       "cost": 55295623.55,
+       "cost_agree": 55295623.55,
+       "cost_pct": 100.0
+      },
+      "GJHHB": {
+       "lines": 54833,
+       "lines_agree": 54833,
+       "lines_pct": 100.0,
+       "cost": 17702596.51,
+       "cost_agree": 17702596.51,
+       "cost_pct": 100.0
+      },
+      "GJHHR": {
+       "lines": 58304,
+       "lines_agree": 58304,
+       "lines_pct": 100.0,
+       "cost": 16322727.12,
+       "cost_agree": 16322727.12,
+       "cost_pct": 100.0
+      },
+      "GJHMS": {
+       "lines": 46982,
+       "lines_agree": 46982,
+       "lines_pct": 100.0,
+       "cost": 17751807.82,
+       "cost_agree": 17751807.82,
+       "cost_pct": 100.0
+      },
+      "GJVAD": {
+       "lines": 32578,
+       "lines_agree": 32578,
+       "lines_pct": 100.0,
+       "cost": 25259200.93,
+       "cost_agree": 25259200.93,
+       "cost_pct": 100.0
+      },
+      "JHRNC": {
+       "lines": 34091,
+       "lines_agree": 34091,
+       "lines_pct": 100.0,
+       "cost": 44097037.92,
+       "cost_agree": 44097037.92,
+       "cost_pct": 100.0
+      },
+      "KABHD": {
+       "lines": 16064,
+       "lines_agree": 16064,
+       "lines_pct": 100.0,
+       "cost": 14550663.01,
+       "cost_agree": 14550663.01,
+       "cost_pct": 100.0
+      },
+      "KABHK": {
+       "lines": 119834,
+       "lines_agree": 119834,
+       "lines_pct": 100.0,
+       "cost": 136501353.19,
+       "cost_agree": 136501353.19,
+       "cost_pct": 100.0
+      },
+      "KABHN": {
+       "lines": 9557,
+       "lines_agree": 9557,
+       "lines_pct": 100.0,
+       "cost": 6005421.95,
+       "cost_agree": 6005421.95,
+       "cost_pct": 100.0
+      },
+      "KAGLB": {
+       "lines": 20035,
+       "lines_agree": 20035,
+       "lines_pct": 100.0,
+       "cost": 7852957.24,
+       "cost_agree": 7852957.24,
+       "cost_pct": 100.0
+      },
+      "KAHHS": {
+       "lines": 71107,
+       "lines_agree": 71107,
+       "lines_pct": 100.0,
+       "cost": 15988233.51,
+       "cost_agree": 15988233.51,
+       "cost_pct": 100.0
+      },
+      "KAHUN": {
+       "lines": 16513,
+       "lines_agree": 16513,
+       "lines_pct": 100.0,
+       "cost": 13961949.12,
+       "cost_agree": 13961949.12,
+       "cost_pct": 100.0
+      },
+      "MHHAC": {
+       "lines": 30100,
+       "lines_agree": 30100,
+       "lines_pct": 100.0,
+       "cost": 25465587.64,
+       "cost_agree": 25465587.64,
+       "cost_pct": 100.0
+      },
+      "MHHIK": {
+       "lines": 5493,
+       "lines_agree": 5493,
+       "lines_pct": 100.0,
+       "cost": 4045406.69,
+       "cost_agree": 4045406.69,
+       "cost_pct": 100.0
+      },
+      "MHHNC": {
+       "lines": 40532,
+       "lines_agree": 40532,
+       "lines_pct": 100.0,
+       "cost": 41636438.98,
+       "cost_agree": 41636438.98,
+       "cost_pct": 100.0
+      },
+      "MPIDR": {
+       "lines": 15274,
+       "lines_agree": 15274,
+       "lines_pct": 100.0,
+       "cost": 3976953.58,
+       "cost_agree": 3976953.58,
+       "cost_pct": 100.0
+      },
+      "MPRAT": {
+       "lines": 13,
+       "lines_agree": 13,
+       "lines_pct": 100.0,
+       "cost": 661.74,
+       "cost_agree": 661.74,
+       "cost_pct": 100.0
+      },
+      "ODCHP": {
+       "lines": 64629,
+       "lines_agree": 64629,
+       "lines_pct": 100.0,
+       "cost": 32054502.4,
+       "cost_agree": 32054502.4,
+       "cost_pct": 100.0
+      },
+      "RJHMC": {
+       "lines": 41251,
+       "lines_agree": 41251,
+       "lines_pct": 100.0,
+       "cost": 30637922.46,
+       "cost_agree": 30637922.46,
+       "cost_pct": 100.0
+      },
+      "WBKHE": {
+       "lines": 36623,
+       "lines_agree": 36623,
+       "lines_pct": 100.0,
+       "cost": 27888839.42,
+       "cost_agree": 27888839.42,
+       "cost_pct": 100.0
+      }
+     },
+     "top_differences": []
+    },
+    "payer_name_method": {
      "lines": 880441,
      "lines_agree": 880441,
      "lines_pct": 100.0,
@@ -2147,6 +3694,7 @@
     "reconciliation": []
    },
    "warnings": [
+    "no sheet carries PAYER1ID: payers matched by name (the Jun/Jul method); payer group not available",
     "43 payer names are in neither the Payer Master nor payer_overrides.csv (10,486 lines, cost 15,019,106.41); counted as CASH(TPA)",
     "512 lines have a blank cost price (MRP 192,826.56); counted as cost 0, as HCG's sheet does"
    ],
@@ -2163,7 +3711,7 @@
     "qty_diff_vs_summary": 0.0,
     "rounding_allowance": 269.985
    },
-   "built_at": "2026-10-30T19:36:19+00:00"
+   "built_at": "2026-12-09T14:04:58+00:00"
   },
   "2026-08": {
    "period": "2026-08",
@@ -2184,7 +3732,7 @@
      "IP": 757692,
      "OP": 118025
     },
-    "extracted_at": "2026-10-09T19:53:36+00:00"
+    "extracted_at": "2026-12-09T09:45:32+00:00"
    },
    "published": {
     "lines": 875717,
@@ -2212,28 +3760,1005 @@
     "names_differ_from_map": []
    },
    "payers": {
-    "by_source": {
-     "blank": {
+    "method": "id",
+    "id_source": {
+     "sheet": "IP&OP Con Raw August 26",
+     "how": "companion sheet by row position",
+     "rows_checked": 875717
+    },
+    "by_match": {
+     "cash": {
+      "label": "Cash bill",
       "lines": 340368,
       "cost": 175406774.86,
-      "names": 1
+      "ids": 0
      },
-     "master": {
-      "lines": 500547,
-      "cost": 360053564.24,
-      "names": 394
+     "customer_id": {
+      "label": "Payer id",
+      "lines": 517427,
+      "cost": 363676185.06,
+      "ids": 513
      },
-     "override": {
-      "lines": 25271,
-      "cost": 12181685.47,
-      "names": 11
+     "no_id": {
+      "label": "Credit bill without a payer id",
+      "lines": 915,
+      "cost": 1088024.12,
+      "ids": 0
      },
-     "unmatched": {
-      "lines": 9531,
-      "cost": 9006507.83,
-      "names": 45
+     "unknown_id": {
+      "label": "Payer id not in the master at this unit",
+      "lines": 17007,
+      "cost": 16477548.36,
+      "ids": 38
      }
     },
+    "credit": {
+     "lines": 535349,
+     "cost": 381241757.54
+    },
+    "by_unit": [
+     {
+      "plant": "AH01",
+      "credit_lines": 17311,
+      "credit_cost": 12915013.4,
+      "matched_lines": 17177,
+      "matched_cost": 12838184.06,
+      "matched_lines_pct": 99.23,
+      "matched_cost_pct": 99.41,
+      "not_in_master_cost": 76829.34
+     },
+     {
+      "plant": "HC05",
+      "credit_lines": 69892,
+      "credit_cost": 81473058.67,
+      "matched_lines": 56989,
+      "matched_cost": 67125833.2,
+      "matched_lines_pct": 81.54,
+      "matched_cost_pct": 82.39,
+      "not_in_master_cost": 14347225.47
+     },
+     {
+      "plant": "HC06",
+      "credit_lines": 11478,
+      "credit_cost": 10698711.09,
+      "matched_lines": 11478,
+      "matched_cost": 10698711.09,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC13",
+      "credit_lines": 56828,
+      "credit_cost": 29791455.47,
+      "matched_lines": 56730,
+      "matched_cost": 29571661.84,
+      "matched_lines_pct": 99.83,
+      "matched_cost_pct": 99.26,
+      "not_in_master_cost": 219793.63
+     },
+     {
+      "plant": "HC16",
+      "credit_lines": 28055,
+      "credit_cost": 10156732.24,
+      "matched_lines": 26829,
+      "matched_cost": 9471731.08,
+      "matched_lines_pct": 95.63,
+      "matched_cost_pct": 93.26,
+      "not_in_master_cost": 685001.16
+     },
+     {
+      "plant": "HC17",
+      "credit_lines": 30535,
+      "credit_cost": 44228141.49,
+      "matched_lines": 30535,
+      "matched_cost": 44228141.49,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC22",
+      "credit_lines": 39093,
+      "credit_cost": 12188480.5,
+      "matched_lines": 38824,
+      "matched_cost": 12154958.51,
+      "matched_lines_pct": 99.31,
+      "matched_cost_pct": 99.72,
+      "not_in_master_cost": 33521.99
+     },
+     {
+      "plant": "HC24",
+      "credit_lines": 10461,
+      "credit_cost": 9717202.35,
+      "matched_lines": 10326,
+      "matched_cost": 9680718.36,
+      "matched_lines_pct": 98.71,
+      "matched_cost_pct": 99.62,
+      "not_in_master_cost": 36483.99
+     },
+     {
+      "plant": "HC25",
+      "credit_lines": 10888,
+      "credit_cost": 4140273.64,
+      "matched_lines": 10691,
+      "matched_cost": 3427040.36,
+      "matched_lines_pct": 98.19,
+      "matched_cost_pct": 82.77,
+      "not_in_master_cost": 713233.28
+     },
+     {
+      "plant": "HC26",
+      "credit_lines": 8987,
+      "credit_cost": 3439063.3,
+      "matched_lines": 8987,
+      "matched_cost": 3439063.3,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC27",
+      "credit_lines": 30283,
+      "credit_cost": 13610232.64,
+      "matched_lines": 30272,
+      "matched_cost": 13589886.4,
+      "matched_lines_pct": 99.96,
+      "matched_cost_pct": 99.85,
+      "not_in_master_cost": 20346.24
+     },
+     {
+      "plant": "HC31",
+      "credit_lines": 28637,
+      "credit_cost": 16695722.03,
+      "matched_lines": 27700,
+      "matched_cost": 16389559.81,
+      "matched_lines_pct": 96.73,
+      "matched_cost_pct": 98.17,
+      "not_in_master_cost": 306162.22
+     },
+     {
+      "plant": "HC32",
+      "credit_lines": 32290,
+      "credit_cost": 20540035.14,
+      "matched_lines": 32138,
+      "matched_cost": 20444811.7,
+      "matched_lines_pct": 99.53,
+      "matched_cost_pct": 99.54,
+      "not_in_master_cost": 95223.44
+     },
+     {
+      "plant": "HC33",
+      "credit_lines": 2298,
+      "credit_cost": 1629237.89,
+      "matched_lines": 2298,
+      "matched_cost": 1629237.89,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC35",
+      "credit_lines": 3566,
+      "credit_cost": 1882320.3,
+      "matched_lines": 3566,
+      "matched_cost": 1882320.3,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HC38",
+      "credit_lines": 22095,
+      "credit_cost": 30102722.84,
+      "matched_lines": 22050,
+      "matched_cost": 29500397.91,
+      "matched_lines_pct": 99.8,
+      "matched_cost_pct": 98.0,
+      "not_in_master_cost": 602324.93
+     },
+     {
+      "plant": "HC40",
+      "credit_lines": 1269,
+      "credit_cost": 792474.63,
+      "matched_lines": 1269,
+      "matched_cost": 792474.63,
+      "matched_lines_pct": 100.0,
+      "matched_cost_pct": 100.0,
+      "not_in_master_cost": 0.0
+     },
+     {
+      "plant": "HE01",
+      "credit_lines": 25863,
+      "credit_cost": 26184029.25,
+      "matched_lines": 25635,
+      "matched_cost": 26095801.44,
+      "matched_lines_pct": 99.12,
+      "matched_cost_pct": 99.66,
+      "not_in_master_cost": 88227.81
+     },
+     {
+      "plant": "HM01",
+      "credit_lines": 13040,
+      "credit_cost": 13823402.65,
+      "matched_lines": 13038,
+      "matched_cost": 13804877.68,
+      "matched_lines_pct": 99.98,
+      "matched_cost_pct": 99.87,
+      "not_in_master_cost": 18524.97
+     },
+     {
+      "plant": "HO01",
+      "credit_lines": 22328,
+      "credit_cost": 17482191.2,
+      "matched_lines": 21919,
+      "matched_cost": 17441325.59,
+      "matched_lines_pct": 98.17,
+      "matched_cost_pct": 99.77,
+      "not_in_master_cost": 40865.61
+     },
+     {
+      "plant": "HS01",
+      "credit_lines": 38562,
+      "credit_cost": 10954997.0,
+      "matched_lines": 38459,
+      "matched_cost": 10944792.97,
+      "matched_lines_pct": 99.73,
+      "matched_cost_pct": 99.91,
+      "not_in_master_cost": 10204.03
+     },
+     {
+      "plant": "SH01",
+      "credit_lines": 31590,
+      "credit_cost": 8796259.82,
+      "matched_lines": 30517,
+      "matched_cost": 8524655.45,
+      "matched_lines_pct": 96.6,
+      "matched_cost_pct": 96.91,
+      "not_in_master_cost": 271604.37
+     }
+    ],
+    "not_in_master": [
+     {
+      "plant": "HC05",
+      "payer_id": "8266",
+      "payer_name": "STAR HEALTH AND ALLIED INSURANCE COMPANY LIMITED",
+      "match": "unknown_id",
+      "lines": 5145,
+      "cost": 4537657.35
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8261",
+      "payer_name": "Care Health Insurance",
+      "match": "unknown_id",
+      "lines": 2845,
+      "cost": 4027537.8
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8248",
+      "payer_name": "HDFC Ergo General Insurance Company Limited",
+      "match": "unknown_id",
+      "lines": 1172,
+      "cost": 1753338.61
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "14966",
+      "payer_name": "HEALTH INSURNACE TPA OF INDIA LTD",
+      "match": "unknown_id",
+      "lines": 1245,
+      "cost": 1238039.14
+     },
+     {
+      "plant": "HC25",
+      "payer_id": "14457",
+      "payer_name": "GESCOM",
+      "match": "unknown_id",
+      "lines": 123,
+      "cost": 690014.4
+     },
+     {
+      "plant": "HC16",
+      "payer_id": "52592",
+      "payer_name": "Divisional Railway Hospital",
+      "match": "unknown_id",
+      "lines": 1226,
+      "cost": 685001.16
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8238",
+      "payer_name": "ADITYA BIRLA HEALTH INSUARNCE CO.LIMITED",
+      "match": "unknown_id",
+      "lines": 446,
+      "cost": 584270.02
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "38765",
+      "payer_name": "East West Assist TPA Pvt Ltd.",
+      "match": "unknown_id",
+      "lines": 1059,
+      "cost": 459217.74
+     },
+     {
+      "plant": "HC05",
+      "payer_id": null,
+      "payer_name": "ECHS (Ex-servicemen Contributory Health Scheme)",
+      "match": "no_id",
+      "lines": 1,
+      "cost": 400009.52
+     },
+     {
+      "plant": "HC38",
+      "payer_id": "41309",
+      "payer_name": "MADHYA PRADESH POLICE SWASTHYA SURAKSHA",
+      "match": "unknown_id",
+      "lines": 1,
+      "cost": 384759.6
+     },
+     {
+      "plant": "HC05",
+      "payer_id": null,
+      "payer_name": "PRIME MINISTER FUND",
+      "match": "no_id",
+      "lines": 6,
+      "cost": 307592.4
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "26772",
+      "payer_name": "MANIPAL CIGNA HEALTH INSURANCE LIMITED",
+      "match": "unknown_id",
+      "lines": 140,
+      "cost": 212026.18
+     },
+     {
+      "plant": "HC38",
+      "payer_id": "26268",
+      "payer_name": "Aditya Birla Health Insurance Company Li",
+      "match": "unknown_id",
+      "lines": 28,
+      "cost": 210030.73
+     },
+     {
+      "plant": "HC13",
+      "payer_id": "6723",
+      "payer_name": "HDFC ERGO GENERAL INSURANCE",
+      "match": "unknown_id",
+      "lines": 52,
+      "cost": 176349.94
+     },
+     {
+      "plant": "HC31",
+      "payer_id": "38720",
+      "payer_name": "GIPSA-FHPL",
+      "match": "unknown_id",
+      "lines": 111,
+      "cost": 154665.39
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8286",
+      "payer_name": "Central Warehousing Corporation (CWC)",
+      "match": "unknown_id",
+      "lines": 30,
+      "cost": 136913.95
+     },
+     {
+      "plant": "HC05",
+      "payer_id": null,
+      "payer_name": "HCG FOUNDATION",
+      "match": "no_id",
+      "lines": 2,
+      "cost": 133137.64
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8268",
+      "payer_name": "Universal Sompo Health Insurance Company Limited",
+      "match": "unknown_id",
+      "lines": 117,
+      "cost": 117921.73
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8262",
+      "payer_name": "Reliance Health Insurance Company Limited",
+      "match": "unknown_id",
+      "lines": 85,
+      "cost": 113754.47
+     },
+     {
+      "plant": "SH01",
+      "payer_id": "45789",
+      "payer_name": "NKSRTC",
+      "match": "unknown_id",
+      "lines": 418,
+      "cost": 100575.32
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8244",
+      "payer_name": "FUTURE GENERALI INDIA INSURANCE COMPANY LIMITED",
+      "match": "unknown_id",
+      "lines": 190,
+      "cost": 98892.56
+     },
+     {
+      "plant": "HC32",
+      "payer_id": "2392",
+      "payer_name": "Vidal Health TPA PRIVATE LIMITED",
+      "match": "unknown_id",
+      "lines": 152,
+      "cost": 95223.44
+     },
+     {
+      "plant": "HC31",
+      "payer_id": "41233",
+      "payer_name": "RGHS Cash",
+      "match": "unknown_id",
+      "lines": 303,
+      "cost": 89911.53
+     },
+     {
+      "plant": "SH01",
+      "payer_id": "76438",
+      "payer_name": "ICICI LOMBARD GENERAL INSURANCE CO LTD",
+      "match": "unknown_id",
+      "lines": 416,
+      "cost": 84759.77
+     },
+     {
+      "plant": "AH01",
+      "payer_id": "13329",
+      "payer_name": "Vidal Health Insurance TPA Pvt. Limited",
+      "match": "unknown_id",
+      "lines": 134,
+      "cost": 76829.34
+     },
+     {
+      "plant": "HE01",
+      "payer_id": null,
+      "payer_name": "Royal Government of Bhutan (RGoB) (Rep. by-RBCG)",
+      "match": "no_id",
+      "lines": 221,
+      "cost": 71090.3
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8249",
+      "payer_name": "HEALTH INDIA TPA SERVICES PRIVATE LIMITED",
+      "match": "unknown_id",
+      "lines": 165,
+      "cost": 68376.21
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8254",
+      "payer_name": "Liberty General Insurance Limited",
+      "match": "unknown_id",
+      "lines": 24,
+      "cost": 64224.6
+     },
+     {
+      "plant": "HC31",
+      "payer_id": "41234",
+      "payer_name": "RGHS Credit",
+      "match": "unknown_id",
+      "lines": 523,
+      "cost": 61585.3
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8250",
+      "payer_name": "Heritage Health TPA Private Limited",
+      "match": "unknown_id",
+      "lines": 25,
+      "cost": 53706.57
+     },
+     {
+      "plant": "HC13",
+      "payer_id": "7774",
+      "payer_name": "VIDAL IP AGREEMENT",
+      "match": "unknown_id",
+      "lines": 46,
+      "cost": 43443.69
+     },
+     {
+      "plant": "HC24",
+      "payer_id": "3641",
+      "payer_name": "Star health",
+      "match": "unknown_id",
+      "lines": 135,
+      "cost": 36483.99
+     },
+     {
+      "plant": "HO01",
+      "payer_id": null,
+      "payer_name": "AB-PMJAY",
+      "match": "no_id",
+      "lines": 370,
+      "cost": 35053.34
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "Esic Regional Director Office-Corporate",
+      "match": "no_id",
+      "lines": 87,
+      "cost": 32978.01
+     },
+     {
+      "plant": "HC22",
+      "payer_id": "33926",
+      "payer_name": "CSMCRI",
+      "match": "unknown_id",
+      "lines": 198,
+      "cost": 25735.43
+     },
+     {
+      "plant": "HC25",
+      "payer_id": "116644",
+      "payer_name": "Ex-Servicemen Contributory Health Scheme ECHS",
+      "match": "unknown_id",
+      "lines": 74,
+      "cost": 23218.88
+     },
+     {
+      "plant": "HC27",
+      "payer_id": "18651",
+      "payer_name": "Arogya Sahayatha",
+      "match": "unknown_id",
+      "lines": 11,
+      "cost": 20346.24
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "Medi Assist India (TPA) Pvt.Ltd",
+      "match": "no_id",
+      "lines": 22,
+      "cost": 18948.32
+     },
+     {
+      "plant": "HM01",
+      "payer_id": null,
+      "payer_name": "Not in payer master payer without id (name withheld)",
+      "match": "no_id",
+      "lines": 2,
+      "cost": 18524.97
+     },
+     {
+      "plant": "HE01",
+      "payer_id": null,
+      "payer_name": "CENTRAL GOVERMENT HEALTH SCHEME.",
+      "match": "no_id",
+      "lines": 7,
+      "cost": 17137.51
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8272",
+      "payer_name": "AERONAUTICAL DEVELOPMENT AGENCY (ADA)",
+      "match": "unknown_id",
+      "lines": 96,
+      "cost": 16313.0
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "KAIGA",
+      "match": "no_id",
+      "lines": 40,
+      "cost": 13115.97
+     },
+     {
+      "plant": "HC05",
+      "payer_id": null,
+      "payer_name": "HCG  ICR Fund",
+      "match": "no_id",
+      "lines": 3,
+      "cost": 12918.09
+     },
+     {
+      "plant": "SH01",
+      "payer_id": "45825",
+      "payer_name": "Heritage Health TPA Private Limited",
+      "match": "unknown_id",
+      "lines": 70,
+      "cost": 10230.08
+     },
+     {
+      "plant": "HS01",
+      "payer_id": "26064",
+      "payer_name": "Bajaj Allianz General Insurance Co. Ltd.",
+      "match": "unknown_id",
+      "lines": 103,
+      "cost": 10204.03
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "MD India HealthCare Services (TPA)",
+      "match": "no_id",
+      "lines": 9,
+      "cost": 8105.7
+     },
+     {
+      "plant": "HC22",
+      "payer_id": null,
+      "payer_name": "Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana",
+      "match": "no_id",
+      "lines": 71,
+      "cost": 7786.56
+     },
+     {
+      "plant": "HC38",
+      "payer_id": "33274",
+      "payer_name": "MD INDIA HEALTH INSURANCE TPA PVT LTD",
+      "match": "unknown_id",
+      "lines": 16,
+      "cost": 7534.6
+     },
+     {
+      "plant": "HO01",
+      "payer_id": null,
+      "payer_name": "Heavy Water Board",
+      "match": "no_id",
+      "lines": 35,
+      "cost": 5680.84
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8251",
+      "payer_name": "IFFCO-TOKIO GENERAL INSURANCE PRIVATE LIMITED",
+      "match": "unknown_id",
+      "lines": 26,
+      "cost": 5537.61
+     },
+     {
+      "plant": "HC05",
+      "payer_id": null,
+      "payer_name": "HCG RESEARCH",
+      "match": "no_id",
+      "lines": 24,
+      "cost": 2922.32
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8264",
+      "payer_name": "SAFEWAY INSURANCE TPA PVT LTD.",
+      "match": "unknown_id",
+      "lines": 36,
+      "cost": 1500.11
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "Heritage Health TPA Private Limited",
+      "match": "no_id",
+      "lines": 2,
+      "cost": 1432.17
+     },
+     {
+      "plant": "HC05",
+      "payer_id": "8916",
+      "payer_name": "MINISTRY OF OMAN",
+      "match": "unknown_id",
+      "lines": 21,
+      "cost": 1417.85
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "Family Health Plan (TPA)Limited (FHPL)",
+      "match": "no_id",
+      "lines": 5,
+      "cost": 1373.56
+     },
+     {
+      "plant": "HO01",
+      "payer_id": null,
+      "payer_name": "ECHS- Central Gov. Under CGHS",
+      "match": "no_id",
+      "lines": 4,
+      "cost": 131.43
+     },
+     {
+      "plant": "SH01",
+      "payer_id": null,
+      "payer_name": "Nidec",
+      "match": "no_id",
+      "lines": 4,
+      "cost": 85.47
+     }
+    ],
+    "not_in_master_total": {
+     "lines": 17922,
+     "cost": 17565572.48,
+     "payers": 57
+    },
+    "by_group": [
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Insurance(Tpa)",
+      "lines": 107609,
+      "cost": 88896440.38,
+      "share_of_credit_pct": 23.32
+     },
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Corporate PSU",
+      "lines": 30554,
+      "cost": 49601268.66,
+      "share_of_credit_pct": 13.01
+     },
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Corporate PVT",
+      "lines": 11520,
+      "cost": 9148731.56,
+      "share_of_credit_pct": 2.4
+     },
+     {
+      "bucket": "CASH(TPA)",
+      "group": "Govt-Others",
+      "lines": 3214,
+      "cost": 9089667.9,
+      "share_of_credit_pct": 2.38
+     },
+     {
+      "bucket": "CASH(TPA)",
+      "group": "International Credit",
+      "lines": 2079,
+      "cost": 1734058.99,
+      "share_of_credit_pct": 0.45
+     },
+     {
+      "bucket": "GOV",
+      "group": "Govt Schemes",
+      "lines": 278044,
+      "cost": 100317940.59,
+      "share_of_credit_pct": 26.31
+     },
+     {
+      "bucket": "GOV",
+      "group": "ECHS",
+      "lines": 25494,
+      "cost": 57832772.0,
+      "share_of_credit_pct": 15.17
+     },
+     {
+      "bucket": "GOV",
+      "group": "Corporate PSU",
+      "lines": 21482,
+      "cost": 20120280.49,
+      "share_of_credit_pct": 5.28
+     },
+     {
+      "bucket": "GOV",
+      "group": "CGHS",
+      "lines": 24251,
+      "cost": 14932271.0,
+      "share_of_credit_pct": 3.92
+     },
+     {
+      "bucket": "GOV",
+      "group": "Govt-Others",
+      "lines": 12509,
+      "cost": 10958330.84,
+      "share_of_credit_pct": 2.87
+     },
+     {
+      "bucket": "GOV",
+      "group": "ESIC",
+      "lines": 671,
+      "cost": 1044422.65,
+      "share_of_credit_pct": 0.27
+     },
+     {
+      "bucket": "NOT IN PAYER MASTER",
+      "group": "Not in payer master",
+      "lines": 17922,
+      "cost": 17565572.48,
+      "share_of_credit_pct": 4.61
+     }
+    ],
+    "moved_from_name_method": [
+     {
+      "name_bucket": "CASH(TPA)",
+      "bucket": "NOT IN PAYER MASTER",
+      "name_match": "name_master",
+      "lines": 13017,
+      "cost": 13391924.52
+     },
+     {
+      "name_bucket": "GOV",
+      "bucket": "CASH(TPA)",
+      "name_match": "name_master",
+      "lines": 7740,
+      "cost": 12232855.25
+     },
+     {
+      "name_bucket": "CASH(TPA)",
+      "bucket": "GOV",
+      "name_match": "name_master",
+      "lines": 12549,
+      "cost": 8021102.27
+     },
+     {
+      "name_bucket": "CASH(TPA)",
+      "bucket": "NOT IN PAYER MASTER",
+      "name_match": "name_unmatched",
+      "lines": 3464,
+      "cost": 3121076.28
+     },
+     {
+      "name_bucket": "CASH(TPA)",
+      "bucket": "GOV",
+      "name_match": "name_override",
+      "lines": 1119,
+      "cost": 1827201.33
+     },
+     {
+      "name_bucket": "CASH(TPA)",
+      "bucket": "GOV",
+      "name_match": "name_unmatched",
+      "lines": 271,
+      "cost": 833761.63
+     },
+     {
+      "name_bucket": "GOV",
+      "bucket": "NOT IN PAYER MASTER",
+      "name_match": "name_master",
+      "lines": 1440,
+      "cost": 667812.08
+     },
+     {
+      "name_bucket": "GOV",
+      "bucket": "NOT IN PAYER MASTER",
+      "name_match": "name_override",
+      "lines": 1,
+      "cost": 384759.6
+     },
+     {
+      "name_bucket": "GOV",
+      "bucket": "CASH(TPA)",
+      "name_match": "name_override",
+      "lines": 361,
+      "cost": 222839.63
+     }
+    ],
+    "category_choices_used": [
+     {
+      "plant": "HC33",
+      "customer_id": "69866",
+      "name": "Mumbai Port Authority",
+      "bucket": "CASH(TPA)",
+      "lines": 21,
+      "cost": 48235.42
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "14834",
+      "name": "Oil and Natural Gas Corporation Ltd",
+      "bucket": "GOV",
+      "lines": 397,
+      "cost": 209834.15
+     },
+     {
+      "plant": "HO01",
+      "customer_id": "33260",
+      "name": "GACL",
+      "bucket": "CASH(TPA)",
+      "lines": 346,
+      "cost": 161443.05
+     }
+    ],
+    "overrides_vs_ids": [
+     {
+      "name": "YSR AROGYASRI",
+      "override_bucket": "GOV",
+      "plant": "HC27",
+      "id_bucket": "GOV",
+      "id_group": "Govt Schemes",
+      "lines": 21988,
+      "cost": 7103278.88
+     },
+     {
+      "name": "BHARAT HEAVY ELECTRICALS LIMITED (BHEL) - ELECTRONICS DIVISION",
+      "override_bucket": "GOV",
+      "plant": "HC05",
+      "id_bucket": "GOV",
+      "id_group": "Corporate PSU",
+      "lines": 727,
+      "cost": 1474664.74
+     },
+     {
+      "name": "MD INDIA - RAJYA KARMI SWASTHYA BIMA YOJANA",
+      "override_bucket": "CASH(TPA)",
+      "plant": "HC17",
+      "id_bucket": "GOV",
+      "id_group": "Govt Schemes",
+      "lines": 985,
+      "cost": 1286180.96
+     },
+     {
+      "name": "BESCOM IP AGREEMENT",
+      "override_bucket": "GOV",
+      "plant": "HC06",
+      "id_bucket": "GOV",
+      "id_group": "Corporate PSU",
+      "lines": 450,
+      "cost": 542081.62
+     },
+     {
+      "name": "OIL AND NATURAL GAS CORPORATION (ONGC)",
+      "override_bucket": "CASH(TPA)",
+      "plant": "HC05",
+      "id_bucket": "GOV",
+      "id_group": "Corporate PSU",
+      "lines": 134,
+      "cost": 541020.37
+     },
+     {
+      "name": "BHEL",
+      "override_bucket": "GOV",
+      "plant": "HC38",
+      "id_bucket": "GOV",
+      "id_group": "Corporate PSU",
+      "lines": 21,
+      "cost": 394178.47
+     },
+     {
+      "name": "MADHYA PRADESH POLICE SWASTHYA SURAKSHA",
+      "override_bucket": "GOV",
+      "plant": "HC38",
+      "id_bucket": "NOT IN PAYER MASTER",
+      "id_group": "Not in payer master",
+      "lines": 1,
+      "cost": 384759.6
+     },
+     {
+      "name": "KARNATAKA AROGYA SANJEEVINI SCHEME",
+      "override_bucket": "GOV",
+      "plant": "HC24",
+      "id_bucket": "GOV",
+      "id_group": "Govt Schemes",
+      "lines": 604,
+      "cost": 232681.2
+     },
+     {
+      "name": "CSIR - CENTRAL MECHANICAL ENGINEERING RESEARCH INSTITUTE",
+      "override_bucket": "GOV",
+      "plant": "HE01",
+      "id_bucket": "CASH(TPA)",
+      "id_group": "Corporate PVT",
+      "lines": 131,
+      "cost": 127385.61
+     },
+     {
+      "name": "CSIR -CENTRAL GLASS AND CERAMIC RESEARCH INSTITUTE",
+      "override_bucket": "GOV",
+      "plant": "HE01",
+      "id_bucket": "CASH(TPA)",
+      "id_group": "Corporate PVT",
+      "lines": 174,
+      "cost": 56900.93
+     },
+     {
+      "name": "VISVESVARAYA INDUSTRIAL AND TECHNOLOGICAL MUSEUM (VITM)",
+      "override_bucket": "GOV",
+      "plant": "HC05",
+      "id_bucket": "CASH(TPA)",
+      "id_group": "Govt-Others",
+      "lines": 56,
+      "cost": 38553.09
+     }
+    ],
     "unmatched_names": 45,
     "unmatched_top50": [
      {
@@ -2473,7 +4998,231 @@
       "lines": 1045,
       "cost": 631865.48
      }
-    ]
+    ],
+    "reconcile": {
+     "rows": 3036,
+     "lines": 875717,
+     "cost_diff_vs_summary": 0.0,
+     "mrp_diff_vs_summary": 0.0,
+     "rounding_allowance": 27.675
+    }
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "kr": {
+     "restricted": 4347340.55,
+     "preferred": 227385.07,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 4347340.55,
+       "lines": 953,
+       "share_pct": 4.0987
+      },
+      "preferred_scheme": {
+       "cost": 227385.07,
+       "lines": 500,
+       "share_pct": 0.2144
+      },
+      "oof_scheme": {
+       "cost": 66479.22,
+       "lines": 126,
+       "share_pct": 0.0627
+      },
+      "restricted_cash_tpa": {
+       "cost": 45192099.74,
+       "lines": 12831,
+       "share_pct": 42.6078
+      },
+      "opd_brand_inpatient": {
+       "cost": 1413266.57,
+       "lines": 2822,
+       "share_pct": 1.3324
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 1352311.4,
+       "lines": 611,
+       "share_pct": 1.275
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 4215314.63,
+        "lines": 70,
+        "share_pct": 4.582
+       },
+       "preferred_scheme": {
+        "cost": 169903.61,
+        "lines": 110,
+        "share_pct": 0.1847
+       },
+       "oof_scheme": {
+        "cost": 7880.0,
+        "lines": 14,
+        "share_pct": 0.0086
+       },
+       "restricted_cash_tpa": {
+        "cost": 40837964.65,
+        "lines": 768,
+        "share_pct": 44.3905
+       },
+       "opd_brand_inpatient": {
+        "cost": 870073.85,
+        "lines": 273,
+        "share_pct": 0.9458
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 1346865.77,
+        "lines": 497,
+        "share_pct": 1.464
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 132025.92,
+        "lines": 883,
+        "share_pct": 0.9385
+       },
+       "preferred_scheme": {
+        "cost": 57481.46,
+        "lines": 390,
+        "share_pct": 0.4086
+       },
+       "oof_scheme": {
+        "cost": 58599.22,
+        "lines": 112,
+        "share_pct": 0.4165
+       },
+       "restricted_cash_tpa": {
+        "cost": 4354135.09,
+        "lines": 12063,
+        "share_pct": 30.9498
+       },
+       "opd_brand_inpatient": {
+        "cost": 543192.72,
+        "lines": 2549,
+        "share_pct": 3.8611
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 5445.63,
+        "lines": 114,
+        "share_pct": 0.0387
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 42515900.84,
+      "CASH(TPA)": 69442051.22,
+      "GOV": 12031007.45
+     }
+    },
+    "all_hospitals": {
+     "restricted": 31695273.7,
+     "preferred": 8310561.96,
+     "brand_rules": {
+      "restricted_scheme": {
+       "cost": 31695273.7,
+       "lines": 25057,
+       "share_pct": 6.8359
+      },
+      "preferred_scheme": {
+       "cost": 8310561.96,
+       "lines": 23330,
+       "share_pct": 1.7924
+      },
+      "oof_scheme": {
+       "cost": 1867582.02,
+       "lines": 12642,
+       "share_pct": 0.4028
+      },
+      "restricted_cash_tpa": {
+       "cost": 109833817.0,
+       "lines": 53036,
+       "share_pct": 23.6885
+      },
+      "opd_brand_inpatient": {
+       "cost": 7755225.64,
+       "lines": 20222,
+       "share_pct": 1.6726
+      },
+      "scheme_brand_cash_tpa": {
+       "cost": 5742520.37,
+       "lines": 4327,
+       "share_pct": 1.2385
+      }
+     },
+     "brand_rules_by_segment": {
+      "onco": {
+       "restricted_scheme": {
+        "cost": 28682224.02,
+        "lines": 843,
+        "share_pct": 7.6141
+       },
+       "preferred_scheme": {
+        "cost": 4562548.72,
+        "lines": 1781,
+        "share_pct": 1.2112
+       },
+       "oof_scheme": {
+        "cost": 271983.86,
+        "lines": 192,
+        "share_pct": 0.0722
+       },
+       "restricted_cash_tpa": {
+        "cost": 91925146.54,
+        "lines": 1934,
+        "share_pct": 24.4028
+       },
+       "opd_brand_inpatient": {
+        "cost": 4833861.75,
+        "lines": 1983,
+        "share_pct": 1.2832
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 5587026.9,
+        "lines": 3495,
+        "share_pct": 1.4832
+       }
+      },
+      "non-onco": {
+       "restricted_scheme": {
+        "cost": 3013049.68,
+        "lines": 24214,
+        "share_pct": 3.4649
+       },
+       "preferred_scheme": {
+        "cost": 3748013.24,
+        "lines": 21549,
+        "share_pct": 4.3101
+       },
+       "oof_scheme": {
+        "cost": 1595598.16,
+        "lines": 12450,
+        "share_pct": 1.8349
+       },
+       "restricted_cash_tpa": {
+        "cost": 17908670.46,
+        "lines": 51102,
+        "share_pct": 20.5943
+       },
+       "opd_brand_inpatient": {
+        "cost": 2921363.89,
+        "lines": 18239,
+        "share_pct": 3.3595
+       },
+       "scheme_brand_cash_tpa": {
+        "cost": 155493.47,
+        "lines": 832,
+        "share_pct": 0.1788
+       }
+      }
+     },
+     "by_payer": {
+      "CASH": 175406774.86,
+      "CASH(TPA)": 173209538.64,
+      "GOV": 208032218.9
+     }
+    }
    },
    "agreement": {
     "category": {
@@ -2672,6 +5421,226 @@
      "top_differences": []
     },
     "payer": {
+     "lines": 875717,
+     "lines_agree": 835755,
+     "lines_pct": 95.4367,
+     "cost": 556648532.4,
+     "cost_agree": 515945199.81,
+     "cost_pct": 92.6878,
+     "by_hospital": {
+      "APONG": {
+       "lines": 10404,
+       "lines_agree": 10357,
+       "lines_pct": 99.5483,
+       "cost": 3919645.22,
+       "cost_agree": 3506192.62,
+       "cost_pct": 89.4518
+      },
+      "APVHM": {
+       "lines": 38594,
+       "lines_agree": 36282,
+       "lines_pct": 94.0094,
+       "cost": 17054367.02,
+       "cost_agree": 14654193.46,
+       "cost_pct": 85.9263
+      },
+      "APVSP": {
+       "lines": 38477,
+       "lines_agree": 36497,
+       "lines_pct": 94.8541,
+       "cost": 24112134.44,
+       "cost_agree": 23237555.12,
+       "cost_pct": 96.3729
+      },
+      "GJHCA": {
+       "lines": 83325,
+       "lines_agree": 82807,
+       "lines_pct": 99.3783,
+       "cost": 57374468.99,
+       "cost_agree": 55720900.55,
+       "cost_pct": 97.1179
+      },
+      "GJHHB": {
+       "lines": 57091,
+       "lines_agree": 56710,
+       "lines_pct": 99.3326,
+       "cost": 17197421.75,
+       "cost_agree": 17136819.52,
+       "cost_pct": 99.6476
+      },
+      "GJHHR": {
+       "lines": 53237,
+       "lines_agree": 53134,
+       "lines_pct": 99.8065,
+       "cost": 15386900.62,
+       "cost_agree": 15376696.59,
+       "cost_pct": 99.9337
+      },
+      "GJHMS": {
+       "lines": 46905,
+       "lines_agree": 43706,
+       "lines_pct": 93.1798,
+       "cost": 16424817.79,
+       "cost_agree": 15065192.04,
+       "cost_pct": 91.7221
+      },
+      "GJVAD": {
+       "lines": 33340,
+       "lines_agree": 32931,
+       "lines_pct": 98.7732,
+       "cost": 22957273.63,
+       "cost_agree": 22916408.02,
+       "cost_pct": 99.822
+      },
+      "JHRNC": {
+       "lines": 35913,
+       "lines_agree": 34928,
+       "lines_pct": 97.2573,
+       "cost": 46171165.61,
+       "cost_agree": 44884984.65,
+       "cost_pct": 97.2143
+      },
+      "KABHD": {
+       "lines": 18576,
+       "lines_agree": 18337,
+       "lines_pct": 98.7134,
+       "cost": 14093968.54,
+       "cost_agree": 14064045.48,
+       "cost_pct": 99.7877
+      },
+      "KABHK": {
+       "lines": 121847,
+       "lines_agree": 100244,
+       "lines_pct": 82.2704,
+       "cost": 123988959.51,
+       "cost_agree": 103232522.99,
+       "cost_pct": 83.2594
+      },
+      "KABHN": {
+       "lines": 8448,
+       "lines_agree": 8448,
+       "lines_pct": 100.0,
+       "cost": 5357482.89,
+       "cost_agree": 5357482.89,
+       "cost_pct": 100.0
+      },
+      "KAGLB": {
+       "lines": 19941,
+       "lines_agree": 19729,
+       "lines_pct": 98.9369,
+       "cost": 7852953.23,
+       "cost_agree": 7126726.92,
+       "cost_pct": 90.7522
+      },
+      "KAHHS": {
+       "lines": 67313,
+       "lines_agree": 66240,
+       "lines_pct": 98.406,
+       "cost": 15220050.97,
+       "cost_agree": 14948446.6,
+       "cost_pct": 98.2155
+      },
+      "KAHUN": {
+       "lines": 15180,
+       "lines_agree": 15025,
+       "lines_pct": 98.9789,
+       "cost": 12347437.68,
+       "cost_agree": 12168958.4,
+       "cost_pct": 98.5545
+      },
+      "MHHAC": {
+       "lines": 27589,
+       "lines_agree": 24217,
+       "lines_pct": 87.7777,
+       "cost": 19201464.33,
+       "cost_agree": 16306248.92,
+       "cost_pct": 84.9219
+      },
+      "MHHIK": {
+       "lines": 5664,
+       "lines_agree": 5664,
+       "lines_pct": 100.0,
+       "cost": 3554460.9,
+       "cost_agree": 3554460.9,
+       "cost_pct": 100.0
+      },
+      "MHHNC": {
+       "lines": 40270,
+       "lines_agree": 39060,
+       "lines_pct": 96.9953,
+       "cost": 40274539.57,
+       "cost_agree": 33373700.38,
+       "cost_pct": 82.8655
+      },
+      "MPIDR": {
+       "lines": 13878,
+       "lines_agree": 13878,
+       "lines_pct": 100.0,
+       "cost": 3862625.99,
+       "cost_agree": 3862625.99,
+       "cost_pct": 100.0
+      },
+      "MPRAT": {
+       "lines": 6,
+       "lines_agree": 6,
+       "lines_pct": 100.0,
+       "cost": 171.77,
+       "cost_agree": 171.77,
+       "cost_pct": 100.0
+      },
+      "ODCHP": {
+       "lines": 64359,
+       "lines_agree": 64261,
+       "lines_pct": 99.8477,
+       "cost": 33046427.98,
+       "cost_agree": 32826634.35,
+       "cost_pct": 99.3349
+      },
+      "RJHMC": {
+       "lines": 42190,
+       "lines_agree": 40657,
+       "lines_pct": 96.3664,
+       "cost": 25145925.06,
+       "cost_agree": 24792877.09,
+       "cost_pct": 98.596
+      },
+      "WBKHE": {
+       "lines": 33170,
+       "lines_agree": 32637,
+       "lines_pct": 98.3931,
+       "cost": 32103868.91,
+       "cost_agree": 31831354.56,
+       "cost_pct": 99.1511
+      }
+     },
+     "top_differences": [
+      {
+       "ours": "NOT IN PAYER MASTER",
+       "hcg": "CASH(TPA)",
+       "lines": 16481,
+       "cost": 16513000.8
+      },
+      {
+       "ours": "CASH(TPA)",
+       "hcg": "GOV",
+       "lines": 8101,
+       "cost": 12455694.88
+      },
+      {
+       "ours": "GOV",
+       "hcg": "CASH(TPA)",
+       "lines": 13939,
+       "cost": 10682065.23
+      },
+      {
+       "ours": "NOT IN PAYER MASTER",
+       "hcg": "GOV",
+       "lines": 1441,
+       "cost": 1052571.68
+      }
+     ]
+    },
+    "payer_name_method": {
      "lines": 875717,
      "lines_agree": 875717,
      "lines_pct": 100.0,
@@ -3080,8 +6049,8 @@
     "non_onco_pct": 94.2446,
     "mean_pct": 96.6312,
     "scheme": {
-     "restricted": 4347340.55,
-     "preferred": 227385.07
+     "restricted": 6189300.65,
+     "preferred": 552163.21
     }
    },
    "all_hospitals": {
@@ -3097,24 +6066,24 @@
    "brand_rules": {
     "kr": {
      "restricted_scheme": {
-      "cost": 4347340.55,
-      "lines": 953,
-      "share_pct": 4.0987
+      "cost": 6189300.65,
+      "lines": 1773,
+      "share_pct": 5.8354
      },
      "preferred_scheme": {
-      "cost": 227385.07,
-      "lines": 500,
-      "share_pct": 0.2144
+      "cost": 552163.21,
+      "lines": 992,
+      "share_pct": 0.5206
      },
      "oof_scheme": {
-      "cost": 66479.22,
-      "lines": 126,
-      "share_pct": 0.0627
+      "cost": 230145.36,
+      "lines": 246,
+      "share_pct": 0.217
      },
      "restricted_cash_tpa": {
-      "cost": 45192099.74,
-      "lines": 12831,
-      "share_pct": 42.6078
+      "cost": 38497899.39,
+      "lines": 10581,
+      "share_pct": 36.2964
      },
      "opd_brand_inpatient": {
       "cost": 1413266.57,
@@ -3122,31 +6091,31 @@
       "share_pct": 1.3324
      },
      "scheme_brand_cash_tpa": {
-      "cost": 1352311.4,
-      "lines": 611,
-      "share_pct": 1.275
+      "cost": 868334.94,
+      "lines": 500,
+      "share_pct": 0.8187
      }
     },
     "all_hospitals": {
      "restricted_scheme": {
-      "cost": 31695273.7,
-      "lines": 25057,
-      "share_pct": 6.8359
+      "cost": 30283824.88,
+      "lines": 25649,
+      "share_pct": 6.5315
      },
      "preferred_scheme": {
-      "cost": 8310561.96,
-      "lines": 23330,
-      "share_pct": 1.7924
+      "cost": 8753889.65,
+      "lines": 23693,
+      "share_pct": 1.888
      },
      "oof_scheme": {
-      "cost": 1867582.02,
-      "lines": 12642,
-      "share_pct": 0.4028
+      "cost": 1998671.17,
+      "lines": 12556,
+      "share_pct": 0.4311
      },
      "restricted_cash_tpa": {
-      "cost": 109833817.0,
-      "lines": 53036,
-      "share_pct": 23.6885
+      "cost": 105492884.1,
+      "lines": 50593,
+      "share_pct": 22.7523
      },
      "opd_brand_inpatient": {
       "cost": 7755225.64,
@@ -3154,22 +6123,29 @@
       "share_pct": 1.6726
      },
      "scheme_brand_cash_tpa": {
-      "cost": 5742520.37,
-      "lines": 4327,
-      "share_pct": 1.2385
+      "cost": 5309854.87,
+      "lines": 4215,
+      "share_pct": 1.1452
      }
     },
     "rule_book_items": 2558,
-    "per_doctor_rows": 8180,
+    "per_doctor_rows": 10035,
     "reconciliation": []
    },
    "warnings": [
-    "45 payer names are in neither the Payer Master nor payer_overrides.csv (9,531 lines, cost 9,006,507.83); counted as CASH(TPA)",
+    "17,922 credit lines, 175.66 L, are billed to payer ids not in HCG's payer master: see payers.not_in_master per unit",
+    "payer_overrides.csv says MD INDIA - RAJYA KARMI SWASTHYA BIMA YOJANA is CASH(TPA), the payer master's id says GOV (Govt Schemes) at HC17 (985 lines): the id is used; for HCG to settle",
+    "payer_overrides.csv says OIL AND NATURAL GAS CORPORATION (ONGC) is CASH(TPA), the payer master's id says GOV (Corporate PSU) at HC05 (134 lines): the id is used; for HCG to settle",
+    "payer_overrides.csv says MADHYA PRADESH POLICE SWASTHYA SURAKSHA is GOV, the payer master's id says NOT IN PAYER MASTER (Not in payer master) at HC38 (1 lines): the id is used; for HCG to settle",
+    "payer_overrides.csv says CSIR - CENTRAL MECHANICAL ENGINEERING RESEARCH INSTITUTE is GOV, the payer master's id says CASH(TPA) (Corporate PVT) at HE01 (131 lines): the id is used; for HCG to settle",
+    "payer_overrides.csv says CSIR -CENTRAL GLASS AND CERAMIC RESEARCH INSTITUTE is GOV, the payer master's id says CASH(TPA) (Corporate PVT) at HE01 (174 lines): the id is used; for HCG to settle",
+    "payer_overrides.csv says VISVESVARAYA INDUSTRIAL AND TECHNOLOGICAL MUSEUM (VITM) is GOV, the payer master's id says CASH(TPA) (Govt-Others) at HC05 (56 lines): the id is used; for HCG to settle",
+    "payer agrees with HCG's column on 95.4367% of lines / 92.6878% of cost (reported, not an error) — expected where HCG's new payer master disagrees with HCG's own column",
     "segment agrees with HCG's column on 99.5078% of lines / 98.7576% of cost (reported, not an error)",
     "560 lines have a blank cost price (MRP 357,062.56); counted as cost 0, as HCG's sheet does"
    ],
    "sales_items": {
-    "rows": 52606,
+    "rows": 71179,
     "lines": 875717,
     "cost": 556648532.4,
     "mrp": 943122638.17,
@@ -3179,39 +6155,47 @@
     "cost_diff_vs_summary": 0.0,
     "mrp_diff_vs_summary": 0.0,
     "qty_diff_vs_summary": 0.0,
-    "rounding_allowance": 269.725
+    "rounding_allowance": 368.39
    },
-   "built_at": "2026-10-30T19:36:23+00:00"
+   "built_at": "2026-12-09T14:05:02+00:00"
   }
  },
  "tables": {
   "formulary_summary": {
-   "rows": 4105,
-   "kb": 85.6
+   "rows": 5265,
+   "kb": 106.5
   },
   "formulary_by_doctor": {
-   "rows": 15418,
-   "kb": 191.3
+   "rows": 16906,
+   "kb": 208.2
   },
   "formulary_by_item": {
-   "rows": 105743,
-   "kb": 1372.7
+   "rows": 116484,
+   "kb": 1477.4
   },
   "formulary_doctor_item": {
-   "rows": 72247,
-   "kb": 662.4
+   "rows": 74032,
+   "kb": 677.6
   },
   "formulary_rule_breach": {
-   "rows": 24349,
-   "kb": 267.5
+   "rows": 26204,
+   "kb": 284.9
   },
   "formulary_rules": {
    "rows": 8607,
    "kb": 84.1
   },
   "sales_items": {
-   "rows": 156831,
-   "kb": 2706.2
+   "rows": 175404,
+   "kb": 2924.0
+  },
+  "formulary_payers": {
+   "rows": 8809,
+   "kb": 183.1
+  },
+  "formulary_products": {
+   "rows": 18787,
+   "kb": 189.5
   }
  }
 }

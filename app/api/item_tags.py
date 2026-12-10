@@ -41,18 +41,18 @@ MNC_GROUPS = {"mnc-immuno": "MNC immunotherapy", "indian-immuno": "Indian immuno
 NOT_LISTED = "not-listed"
 MNC_FILTER = {**MNC_GROUPS, NOT_LISTED: "Not on MNC list"}
 MNC_IN = {k.upper(): k for k in MNC_FILTER}
-# HCG's four asks, each a set of disjoint groups. "Overall MNC Products" is served both ways:
-# HCG has not said whether it includes MNC immunotherapy.
+# HCG's measures (09-12: "overall is 100; within that split"), in HCG's order, each a set of
+# disjoint groups. Overall MNC products is the WHOLE list: MNC immunotherapy, Indian immunotherapy
+# and MNC non-immunotherapy.
 MNC_MEASURES = (
-    ("mnc-immuno", "MNC Immunotherapy", ("mnc-immuno",)),
-    ("indian-immuno", "Indian Immunotherapy", ("indian-immuno",)),
-    ("immuno-all", "Overall Immunotherapy", ("mnc-immuno", "indian-immuno")),
-    ("mnc-incl-immuno", "Overall MNC (incl. MNC immunotherapy)", ("mnc-immuno", "mnc-other")),
-    ("mnc-excl-immuno", "MNC (excl. immunotherapy)", ("mnc-other",)),
+    ("overall-mnc", "Overall MNC products", ("mnc-immuno", "indian-immuno", "mnc-other")),
+    ("mnc-immuno", "MNC immunotherapy", ("mnc-immuno",)),
+    ("indian-immuno", "Indian immunotherapy", ("indian-immuno",)),
+    ("immuno-all", "Overall immunotherapy", ("mnc-immuno", "indian-immuno")),
+    ("mnc-other", "MNC (non-immunotherapy)", ("mnc-other",)),
 )
-# The two readings of "Overall MNC Products": every answer flags them (to_confirm) so a screen
-# says HCG is to confirm which, without knowing the keys.
-MNC_TO_CONFIRM = ("mnc-incl-immuno", "mnc-excl-immuno")
+# The measures holding several groups: offered as presets on the MNC chip, and accepted by Mnc=.
+MNC_PRESETS = tuple(m for m in MNC_MEASURES if len(m[2]) > 1)
 MNC_NOT_BUILT = "The MNC list has not been built yet — run python -m app.etl.formulary.mnc"
 
 
@@ -141,9 +141,16 @@ def mnc_options() -> list:
 
 
 def mnc_measures() -> list:
-    """HCG's measures as [{key, label, groups, to_confirm}]; [] before the list is built."""
-    return ([{"key": k, "label": label, "groups": list(groups), "to_confirm": k in MNC_TO_CONFIRM}
-             for k, label, groups in MNC_MEASURES] if mnc_built() else [])
+    """HCG's measures as [{key, label, groups}]; [] before the list is built."""
+    return ([{"key": k, "label": label, "groups": list(groups)} for k, label, groups in MNC_MEASURES]
+            if mnc_built() else [])
+
+
+def mnc_presets() -> list:
+    """The MNC chip's presets (the measures of several groups) as [{key, label, groups}]; [] before
+    the list is built."""
+    return ([{"key": k, "label": label, "groups": list(groups)} for k, label, groups in MNC_PRESETS]
+            if mnc_built() else [])
 
 
 def mnc_list_meta() -> Optional[dict]:

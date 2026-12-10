@@ -33,16 +33,17 @@ from app.etl.formulary.aggregate import apply_doctor_names, connect, doctor_name
 from app.etl.formulary.build import _check_columns
 from app.etl.formulary.discover import BuildError, _excel_files, discover, not_read, payer_master_missing
 from app.etl.formulary.extract import cached_periods, read_sidecar
-from app.etl.formulary.masters import load_hospital_map, load_payer_master, load_payer_overrides
+from app.etl.formulary.masters import (load_hospital_map, load_payer_book, load_payer_category_choices,
+                                       load_payer_overrides)
 from app.etl.spend import config as C
 from app.etl.spend.aggregate import MonthResult, aggregate_month
 from app.etl.spend.masters import (BrandList, load_bifurcation, load_brand_blocks, load_cash_exclusions,
                                    load_cash_list, load_scheme_list)
 
 SORT_KEYS = {
-    C.SWITCH: ["period", "plant", "patient_type", "category", "doctor_id", "material"],
-    C.ATTIS_USE: ["period", "plant", "patient_type", "category", "payer_bucket", "material"],
-    C.CASH_SWITCH: ["period", "plant", "patient_type", "category", "payer_bucket", "doctor_id",
+    C.SWITCH: ["period", "plant", "patient_type", "category", "payer_group", "doctor_id", "material"],
+    C.ATTIS_USE: ["period", "plant", "patient_type", "category", "payer_bucket", "payer_group", "material"],
+    C.CASH_SWITCH: ["period", "plant", "patient_type", "category", "payer_bucket", "payer_group", "doctor_id",
                     "material"],
     C.CASH_ALLOWANCE: ["period", "plant", "material"],
     C.BRAND_BLOCKS: ["block_id", "p_rank", "material"],
@@ -231,6 +232,10 @@ def full_report(month_reports: dict, sl: BrandList, cl: BrandList, bifurcation: 
         "latest": max(months) if months else None,
         "rules": {
             "scheme_patient": "payer bucket GOV (the formulary build's payer rules), IP and OP",
+            "payer_group": "the formulary build's (the payer master's 'Payer Group Mapping'); lines NOT IN "
+                           "PAYER MASTER count in neither the scheme nor the cash & TPA tables",
+            "hcg_method": "each month's hcg_method block: the same figures on HCG's name method (the payer "
+                          "buckets HCG's emailed figures were made with), for the check against them",
             "switch": "the line's material has a suggested brand in HCG's SCHEME list",
             "values": "qty x FY price-list price (HCG Pharma selling price excl GST) of the used "
                       "brand and of the suggested brand; saving missed = used - suggested; "
@@ -287,7 +292,7 @@ def build(*, raw=None, cache=None, data=None, reference=None, dry_run: bool = Fa
     hit = exclude(cl, excluded)
     hospitals = load_hospital_map(reference)
     overrides = load_payer_overrides(reference)
-    pm = load_payer_master(manifest.payer_master)
+    book = load_payer_book(manifest.payer_master, load_payer_category_choices(reference))
     log(f"[spend] months {', '.join(periods)}; scheme list FY {_fy_label(sl.fy)}: "
         f"{len(sl.switches):,} suggestions ({sum(s.attis for s in sl.switches.values())} to an "
         f"Attis brand), {len(sl.skipped)} without a price; cash & TPA list {len(cl.switches):,} "
@@ -299,7 +304,8 @@ def build(*, raw=None, cache=None, data=None, reference=None, dry_run: bool = Fa
     try:
         for p in periods:
             res = aggregate_month(p, cache=cache, scheme=sl, cash=cl, bifurcation=bifurcation,
-                                  payer_master=pm, overrides=overrides, hospitals=hospitals, con=con)
+                                  payer_book=book, overrides=overrides, hospitals=hospitals, con=con,
+                                  use_ids=sidecars[p]["payer_id_source"] is not None)
             rep = month_report(res, sidecars[p])
             reports[p] = rep
             results.append(res)
