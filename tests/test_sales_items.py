@@ -24,13 +24,14 @@ from app.etl.formulary.extract import cache_paths
 from tests.test_formulary_pipeline import (DR, KR, LINES, L, _add_july, env, run,  # noqa: F401 (env: fixture)
                                            tables, write_sales)
 
-COLUMNS = ["period", "plant", "hospital", "hospital_name", "patient_type", "payer_bucket", "material",
-           "material_desc", "generic_name", "manufacturer", "category", "formulary_class", "formulary_group",
-           "cost", "mrp", "qty", "lines", "cost_missing_lines", "mrp_cost_missing"]
+COLUMNS = ["period", "plant", "hospital", "hospital_name", "patient_type", "payer_bucket", "payer_group",
+           "material", "material_desc", "generic_name", "manufacturer", "category", "formulary_class",
+           "formulary_group", "cost", "mrp", "qty", "lines", "cost_missing_lines", "mrp_cost_missing"]
 SUMMARY_KEY = ["period", "plant", "hospital", "hospital_name", "patient_type", "category", "payer_bucket",
-               "formulary_class", "formulary_group"]
-BY_ITEM_KEY = ["period", "plant", "hospital", "hospital_name", "patient_type", "payer_bucket", "material",
-               "material_desc", "generic_name", "manufacturer", "category", "formulary_class", "formulary_group"]
+               "payer_group", "formulary_class", "formulary_group"]
+BY_ITEM_KEY = ["period", "plant", "hospital", "hospital_name", "patient_type", "payer_bucket", "payer_group",
+               "material", "material_desc", "generic_name", "manufacturer", "category", "formulary_class",
+               "formulary_group"]
 AUGUST_FILE = ("IP and OP sales", "IP & OP Consolidated File August 26.xlsx")
 # The pipeline's lines, but the blank-cost line (KR IP 201005, CGHS) carries an MRP of 120, so
 # the MRP behind blank costs is something to count; every other line's MRP is 1.5 x its cost.
@@ -61,17 +62,18 @@ def test_every_line_with_mrp_consumables_and_blank_costs(env):
     assert int(si["lines"].sum()) == 15
     assert si["cost"].sum() == pytest.approx(3780.0)
     assert si["mrp"].sum() == pytest.approx(5790.0)
-    # the blank-cost line: cost 0, its MRP kept, and flagged with that MRP
-    b = row(si, "HC05", "IP", "CASH(TPA)", "201005")
+    # the blank-cost line: cost 0, its MRP kept, and flagged with that MRP (CGHS: GOV by its payer id)
+    b = row(si, "HC05", "IP", "GOV", "201005")
     assert (b["cost"], b["mrp"], b["lines"], b["cost_missing_lines"], b["mrp_cost_missing"]) == (0.0, 120.0, 1, 1, 120.0)
     assert int(si["cost_missing_lines"].sum()) == 1 and si["mrp_cost_missing"].sum() == 120.0
     # two KR OP lines of 201001, both CASH ('Blank ' and no payer): one row, 300 + 20, MRP 450 + 30
     p = row(si, "HC05", "OP", "CASH", "201001")
     assert (p["cost"], p["mrp"], p["qty"], p["lines"], p["cost_missing_lines"]) == (320.0, 480.0, 2.0, 2, 0)
-    # consumables are in (formulary_by_item leaves them out): KR 70 CASH, DR 90 GOV
+    # consumables are in (formulary_by_item leaves them out): KR 70 CASH, DR 90 on a credit bill
+    # without a payer id (not in the payer master)
     c = si[si["category"] == "Consumables"]
     assert sorted(zip(c["plant"], c["payer_bucket"], c["cost"], c["mrp"])) == [
-        ("HC05", "CASH", 70.0, 105.0), ("HC06", "GOV", 90.0, 135.0)]
+        ("HC05", "CASH", 70.0, 105.0), ("HC06", "NOT IN PAYER MASTER", 90.0, 135.0)]
     assert set(c["formulary_class"]) == {"NOT IN MASTER"} and set(c["formulary_group"]) == {"X"}
     assert "300001" not in set(tables(env)[C.BY_ITEM]["material"])
     # names come from the month's Item Master, as in formulary_by_item

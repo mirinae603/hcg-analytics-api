@@ -115,13 +115,21 @@ def _history_for_orchestrator(db: Session, session: ChatSession) -> List[Dict]:
     return history
 
 
-def _answer_events(engine, query: str, history: List[Dict], context: Optional[Dict[str, Any]]):
+def _answer_events(engine, query: str, history: List[Dict], context: Optional[Dict[str, Any]],
+                   voice: bool = False):
     """engine.answer(...) with the page context passed only when there is one, so an
     answer(query, history) that predates the keyword (and every test fake written that
-    way) keeps working for a client that sends no context."""
+    way) keeps working for a client that sends no context.
+
+    `voice` the same way: voice=True is passed only on a voice turn, and only to the fast
+    orchestrator (the one engine that writes a spoken summary), so a typed turn calls the
+    engine exactly as it always did."""
+    extra: Dict[str, Any] = {}
     if context:
-        return engine.answer(query, history, context=context)
-    return engine.answer(query, history)
+        extra["context"] = context
+    if voice and engine is orchestrator:
+        extra["voice"] = True
+    return engine.answer(query, history, **extra)
 
 
 # What the user reads when a turn fails. Never the exception's own text: that can carry SQL,
@@ -391,7 +399,8 @@ _STREAM_ROUTE = "/chat/sessions/{id}/messages/stream"
 
 
 def stream_message_events(db: Session, session_id: int, query: str, mode: str = "fast",
-                          context: Optional[Dict[str, Any]] = None, route: str = _STREAM_ROUTE):
+                          context: Optional[Dict[str, Any]] = None, route: str = _STREAM_ROUTE,
+                          voice: bool = False):
     """Generator of SSE-shaped event dicts for a session-backed turn — the live-progress
     counterpart to post_message(). Reuses orchestrator.answer() exactly as post_message
     does (same history, same audit gate), but yields step/sql/answer/chart/table/done AS
@@ -414,6 +423,12 @@ def stream_message_events(db: Session, session_id: int, query: str, mode: str = 
 
     `route` only labels this turn's log lines (see TurnReply), so a failed turn can be traced
     to whoever ran it.
+
+    `voice` marks a question asked out loud: the fast engine then also writes a spoken summary,
+    sent on the `answer` event as `voice_summary` (see _answer_events), and on `visuals_done` when
+    it was written again (orchestrator._VoiceSummaryRetry). TurnReply never saves it,
+    so the saved reply is the typed one; the caller keeps it off the browser
+    (voice_reply.for_browser).
     """
     session = get_session_or_404(db, session_id)
     query = (query or "").strip()
@@ -439,7 +454,7 @@ def stream_message_events(db: Session, session_id: int, query: str, mode: str = 
 
     turn = TurnReply(route)
     try:
-        for ev in _answer_events(engine, query, history, context):
+        for ev in _answer_events(engine, query, history, context, voice):
             # Forward every event live — "step"/"done" included, so the UI can show real
             # progress instead of a single frozen spinner label for the whole turn.
             yield turn.add(ev)
@@ -496,11 +511,14 @@ class TurnRunner:
 
     def __init__(self, session_id: int, query: str, *, user: Optional[User] = None,
                  mode: str = "fast", context: Optional[Dict[str, Any]] = None,
-                 source: str = "chat", session_factory: Optional[Callable[[], Session]] = None):
+                 source: str = "chat", session_factory: Optional[Callable[[], Session]] = None,
+                 voice: bool = False):
         self.session_id = session_id
         self.query = query
         self.mode = mode
         self.context = context
+        # A question asked out loud (stream_message_events' `voice`).
+        self.voice = voice
         # Labels the turn's log lines (TurnReply's route), e.g. "voice".
         self.source = source
         # The id only: the User row belongs to the request's session, which closes first.
@@ -571,7 +589,7 @@ class TurnRunner:
         answered = False
         try:
             events = stream_message_events(db, self.session_id, self.query, mode=self.mode,
-                                           context=self.context, route=self.source)
+                                           context=self.context, route=self.source, voice=self.voice)
             for ev in events:
                 if self._stop.is_set():
                     break
@@ -648,13 +666,14 @@ class TurnRunner:
 
 def start_turn(session_id: int, user: Optional[User], query: str, mode: str = "fast",
                context: Optional[Dict[str, Any]] = None, source: str = "chat",
-               session_factory: Optional[Callable[[], Session]] = None) -> TurnRunner:
+               session_factory: Optional[Callable[[], Session]] = None,
+               voice: bool = False) -> TurnRunner:
     """Run one chat turn on its own thread (see TurnRunner) and return its runner, already
     started: `async for ev in runner.events()` reads it, `runner.cancel()` stops it. Check the
     session and the query first, as the stream route does, so a bad request gets a 404/400
     instead of a turn."""
     return TurnRunner(session_id, query, user=user, mode=mode, context=context, source=source,
-                      session_factory=session_factory).start()
+                      session_factory=session_factory, voice=voice).start()
 
 
 def post_message(db: Session, session_id: int, query: str,

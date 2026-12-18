@@ -1,7 +1,7 @@
 # tests/test_voice_slots.py — number slots (app/ai/voice_slots.py): which figures of a written
-# answer become slots and of what kind, which names that hold digits never do, the view and the
-# legend the model is shown, the question's numbers, how a reply in slot form is parsed (every
-# fault it can have) and how its slots are filled and said. Names and figures are made up; real
+# answer become slots and of what kind, which names that hold digits never do, the view, how a
+# summary written with figures becomes slot form (slot_text), how a reply in slot form is parsed
+# (every fault it can have) and how its slots are filled and said. Names and figures are made up; real
 # hospital names appear only with made-up figures.
 from __future__ import annotations
 
@@ -160,8 +160,9 @@ def test_the_view_is_cut_at_a_whole_line_and_the_slots_past_it_are_hidden(monkey
         V.slot_answer.cache_clear()
     assert slotted.view == "Spend was {F1} in {P1}."
     assert [(s.id, s.hidden) for s in slotted.slots] == [("F1", False), ("P1", False), ("F2", True), ("P2", True)]
-    assert slotted.visible == {"F1", "P1"} and "F2" not in V.legend(slotted)
+    assert slotted.visible == {"F1", "P1"}
     assert V.parse("Compliance was {F2}.", slotted).fault == "unknown_slot"
+    assert V.slot_text("Compliance was 98.42%.", slotted) == ("Compliance was 98.42%.", 1)
 
 
 def test_ids_are_numbered_per_kind_and_the_same_value_twice_is_two_slots():
@@ -170,37 +171,32 @@ def test_ids_are_numbered_per_kind_and_the_same_value_twice_is_two_slots():
     assert slotted.view == "In {P1} spend was {F1} and compliance {F2}; the top {N1} brands; {F3} again."
 
 
-def test_the_legend_marks_each_f_slot_it_is_told_repeats_an_earlier_one():
-    # Which slots repeat which is voice_attribution.twins' to say (it reads subjects and months).
-    slotted = V.slot_answer("In Aug-26 spend was ₹5 L and compliance 98.42%; the top 3 brands; 98.42 % again, and "
-                            "₹5L in Jul-26.")
-    assert V.legend(slotted, {"F3": "F2"}) == ("P1 month; F1 rupees; F2 percent; N1 size of a ranking of brands; "
-                                               "F3 percent (same value as F2); F4 rupees; P2 month")
-    assert "same value" not in V.legend(slotted)
-    assert V.same_value(slotted.slot("F3")) == V.same_value(slotted.slot("F2")) != V.same_value(slotted.slot("F1"))
-
-
 @pytest.mark.parametrize("word, number", [("Jun", 6), ("June.", 6), ("AUG", 8), ("sept", 9), ("september", 9),
                                           ("december", 12)])
 def test_a_month_in_any_written_form_is_its_number(word, number):
     assert V._month_number(word) == number
 
 
-def test_the_legend_says_each_kind_in_words_never_a_value():
-    slotted = V.slot_answer("Over the last three months (Jun–Aug 2026), 12 brands missed ₹5 L, 1.2 pp, 98% to 99%, "
-                            "16 days, in Aug-26, 2026, FY 2026-27 and 31 Aug 2026; the top 3 brands ranked 2nd.")
-    legend = V.legend(slotted)
-    assert legend == ("P1 number of months; P2 range of months; F1 count of brands; F2 rupees; "
-                      "F3 percentage points; F4 range of percent; F5 days; P3 month; P4 year; "
-                      "P5 financial year; P6 date; N1 size of a ranking of brands; N2 ordinal")
-    assert not any(ch.isdigit() for ch in legend.replace("F", "").replace("P", "").replace("N", "")
-                   .translate(str.maketrans("", "", "0123456789")))
-
-
-def test_the_questions_numbers_are_the_answers_slots_or_not_in_the_answer():
+def test_a_written_texts_figures_are_the_answers_slots_or_counted_as_missing():
     slotted = V.slot_answer("In Jun–Aug 2026 (the last three months) the top 5 brands missed ₹5 L. KR had 98%.")
-    asked = V.slot_question("Top 5 brands in Jun–Aug 2026, last six months, 98% at HC05 {now}?", slotted)
-    assert asked == "Top {N1} brands in {P1}, last {?} months, {F2} at HC05 (now)?"
+    text, missing = V.slot_text("Top 5 brands in Jun–Aug 2026, last six months, 98% at HC05 {now}.", slotted)
+    assert text == "Top {N1} brands in {P1}, last six months, {F2} at HC05 (now)." and missing == 1
+
+
+def test_a_written_figure_must_have_the_answers_value_scale_and_kind():
+    slotted = V.slot_answer("Spend was ₹5.20 L in Aug-26, 12 brands, and compliance 98.42%.")
+    assert V.slot_text("Spend was ₹5.20 L in Aug-26.", slotted) == ("Spend was {F1} in {P1}.", 0)
+    assert V.slot_text("Spend was ₹5.2 L.", slotted) == ("Spend was {F1}.", 0)        # the same value
+    for wrong in ("Spend was ₹5.20 Cr.", "Spend was ₹5 L.", "Compliance was 98.4%.", "Spend in Sep-26."):
+        assert V.slot_text(wrong, slotted)[1] == 1, wrong
+    # a count is not a percent of the same number, and codes stay as written
+    assert V.slot_text("12 brands at HC05 and 10002345.", slotted)[0].startswith("{F2} brands at HC05")
+
+
+def test_the_same_value_twice_takes_the_answers_slots_in_turn():
+    slotted = V.slot_answer("KR spent ₹5 L and HSR spent ₹5 L in Aug-26.")
+    assert V.slot_text("KR spent ₹5 L, HSR ₹5 L, and again ₹5 L.", slotted) == \
+        ("KR spent {F1}, HSR {F2}, and again {F1}.", 0)
 
 
 def test_statements_are_read_on_the_plain_text():
@@ -232,10 +228,11 @@ def assert_invariants(answer):
     assert not any(ch.isdigit() for ch in prose), "(a) a digit outside a slot"
     assert not S.number_word_spans(prose), "(a) a number word outside a slot"
     assert not S._number_char("".join(ch for ch in masked if not ch.isdigit())), "(a) a number character"
-    for line in slotted.lines:
+    for k, line in enumerate(slotted.lines):
         filled = line.text
-        for slot_id, _s, _e in line.tokens:
-            filled = filled.replace("{" + slot_id + "}", slotted.slot(slot_id).text, 1)
+        for slot in slotted.slots:
+            if slot.line == k:
+                filled = filled.replace("{" + slot.id + "}", slot.text, 1)
         assert filled == line.plain, "(b) the view gives back the answer"
     for slot in slotted.slots:
         if slot.readable:
@@ -289,7 +286,7 @@ def test_a_bare_code_the_answer_writes_is_a_name_unless_it_is_a_slot_id():
     assert V.parse("Unit F1 had {F1}.", V.slot_answer("Unit F1 had compliance of 98.42%.")).fault == "malformed_slot"
 
 
-@pytest.mark.parametrize("text", ["Compliance was {F9}.", "Compliance was {?}.", "It was {N7}."])
+@pytest.mark.parametrize("text", ["Compliance was {F9}.", "It was {N7}."])
 def test_a_slot_the_answer_does_not_show_is_unknown(text):
     assert parse(text).fault == "unknown_slot"
 
@@ -317,9 +314,14 @@ def test_number_words_and_number_characters_are_free_numbers(text):
     assert parse(text).fault == "free_number"
 
 
-def test_multiples_are_left_for_the_claim_check():
-    reply = parse("Spend doubled to {F2}.")
-    assert reply.fault is None and reply.multiples == (("doubled", 6),)
+def test_a_multiple_is_a_free_number_unless_the_answer_writes_that_word():
+    assert parse("Spend doubled to {F2}.").fault is None              # ANSWER says "Spend doubled."
+    assert parse("Spend Doubled to {F2}.").fault is None
+    assert parse("Spend tripled to {F2}.").fault == "free_number"
+    assert parse("Spend was twice {F2}.").items == ('"twice"',)
+    assert parse("Spend was double {F2}.").fault == "free_number"     # the answer's word only, as written
+    hidden = V.slot_answer("Spend was ₹5 L in Aug-26.\n\n" + "x" * V.MAX_ANSWER_CHARS + "\n\nSpend doubled.")
+    assert V.parse("Spend doubled to {F1}.", hidden).fault == "free_number"     # only a line the summary may use
 
 
 @pytest.mark.parametrize("text, kept", [
@@ -385,8 +387,7 @@ def test_the_words_written_are_counted_for_the_ear():
 
 
 def test_the_limits_are_named():
-    assert V.MAX_ANSWER_CHARS == 4000 and V.MAX_QUESTION_CHARS == 500 and V.COUNT_NOUN_REACH == 3
-    assert V.MAX_SLOT_USES == 32 and V.NOT_IN_ANSWER == "{?}"
+    assert V.MAX_ANSWER_CHARS == 4000 and V.COUNT_NOUN_REACH == 3 and V.MAX_SLOT_USES == 32
 
 
 # =============================================================================================

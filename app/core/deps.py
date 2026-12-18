@@ -37,7 +37,14 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.")
 
     user_id = payload.get("sub")
-    user = db.query(User).filter(User.id == int(user_id)).first() if user_id is not None else None
+    return approved_user(db, int(user_id) if user_id is not None else None)
+
+
+def approved_user(db: Session, user_id: int | None) -> User:
+    """The user with this id, re-read from the database, when the account exists (else 401) and
+    is approved (else 403). Shared by get_current_user and the live voice socket, which proves
+    who it is talking to with a ticket instead of a bearer header (app/api/voice_live_ws.py)."""
+    user = db.query(User).filter(User.id == user_id).first() if user_id is not None else None
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.")
 

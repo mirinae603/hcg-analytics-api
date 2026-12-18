@@ -4,10 +4,23 @@
                            columns (field, label, kind), where the rows come from and what
                            they leave out
     GET /export/sales   -> {data,total,sums,facets,scope}: one row per sales_items row — month x
-                           hospital x IP/OP x payer x item x formulary class — with units, cost,
-                           revenue (MRP) and margin
+                           hospital x IP/OP x payer and payer group x item x formulary class — with
+                           the hospital's region, the item's material type, MNC group and formulary
+                           status, units, cost, revenue (MRP), margin and margin %
     GET /export/grn     -> {data,total,sums,facets,scope}: one row per goods-receipt line of the
                            curated fact_grn, with the plant's name from dim_plant
+
+The sales export takes the payer group (PayerGroup) and the item search (Item, Manufacturer, Generic)
+beside its page filters, the GRN export the item search (app/api/line_filters.py). Region, material
+type, MNC group and formulary status are the sales table's own filters (facets), in the dashboards'
+words: region from app/core/regions.py, MNC group and formulary status from app/api/item_tags.py.
+
+The sales export is a monthly SUMMARY per item, never bill by bill (the user's decision of
+09-12: no line-level dump). It carries no payer id or payer name: at item grain they would add
+~44% rows to sales_items in August (71,253 -> 102,587, measured 09-12), which the 1.5 GB
+container cannot spare; the payers per unit are in /formulary/payers. Each item (material code)
+is one brand, named in the Item column: sales_items holds no separate brand name. Each dataset's
+`csv_note` is the line the page writes above a file's header row.
 
 Both lists sit on the shared table contract (formulary._page -> data_access.paginate ->
 app.core.table_query), so a KpiTable's Export CSV pages them 5,000 rows at a time with fields=
@@ -40,8 +53,10 @@ import pyarrow.parquet as pq
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.api import formulary as F
-from app.api import revenue as R
+from app.api import item_tags
+from app.api import line_filters as LF
 from app.api import spend as S
+from app.core import regions
 from app.core import table_query as tq
 from app.core.config import settings
 from app.etl.formulary import config as FC
@@ -60,28 +75,32 @@ NOT_BUILT_GRN = f"The GRN table has not been built yet — run {REBUILD_GRN}"
 class Column(NamedTuple):
     field: str
     label: str
-    kind: str                      # the UI's column kinds: inr | num | text | date
+    kind: str                      # the UI's column kinds: inr | num | pct | text | date
 
 
-# What each export's rows carry, in order. Money is rounded to the paisa and quantities to 3
-# dp, as the neighbouring tables do.
+# What each export's rows carry, in order. Money is rounded to the paisa, quantities to 3 dp
+# and percentages to 2 dp, as the neighbouring tables do.
 SALES_COLUMNS = (
     Column("period", "Month", "text"),
     Column("plant", "SAP plant", "text"),
     Column("hospital_name", "Hospital", "text"),
+    Column("region", "Region", "text"),
     Column("patient_type", "IP / OP", "text"),
     Column("payer_bucket", "Payer", "text"),
+    Column("payer_group", "Payer group", "text"),
     Column("material", "Material code", "text"),
     Column("material_desc", "Item", "text"),
     Column("generic_name", "Generic name", "text"),
     Column("manufacturer", "Manufacturer", "text"),
-    Column("category", "Category", "text"),
+    Column("material_type", "Material type", "text"),
+    Column("mnc_group", "MNC group", "text"),
+    Column("formulary_status", "Formulary status", "text"),
     Column("formulary_class", "Formulary class", "text"),
-    Column("bucket_label", "Formulary bucket", "text"),
     Column("qty", "Units", "num"),
     Column("cost", "Cost", "inr"),
     Column("mrp", "Revenue (MRP)", "inr"),
-    Column("margin", "Margin", "inr"),
+    Column("margin", "Margin (MRP − cost)", "inr"),
+    Column("margin_pct", "Margin %", "pct"),
     Column("lines", "Lines", "num"),
     # Lines whose cost price was blank (counted as cost 0, as HCG's sheet does) and their MRP,
     # beside the margin they inflate. Only when the build could tell (contract C1).
@@ -90,12 +109,21 @@ SALES_COLUMNS = (
 )
 SALES_OPTIONAL = ("cost_missing_lines", "mrp_cost_missing")
 SALES_COUNTS = ("lines", "cost_missing_lines")
-# Read from sales_items: the stored columns above, and the group the bucket comes from.
-SALES_READ = tuple(c.field for c in SALES_COLUMNS if c.field not in ("bucket_label", "margin")) + ("formulary_group",)
-SALES_ORDER = ["period", "plant", "material", "patient_type", "payer_bucket", "formulary_class"]
+# Worked out here, not stored in sales_items: from the plant (region), the category (material
+# type), the material (MNC group), the formulary group with the category (formulary status) and
+# the amounts (margin, margin %).
+SALES_DERIVED = ("region", "material_type", "mnc_group", "formulary_status", "margin", "margin_pct")
+# Read from sales_items: the stored columns above, and the two the derived ones come from.
+SALES_READ = tuple(c.field for c in SALES_COLUMNS if c.field not in SALES_DERIVED) + ("category", "formulary_group")
+# HCG's category -> the dashboards' Material type words (Onco / Non-Onco / Consumables).
+MATERIAL_TYPE_OF_CATEGORY = {S.CATEGORIES[k]: label for k, label in S.CATEGORY_LABELS.items()}
+SALES_ORDER = ["period", "plant", "material", "patient_type", "payer_bucket", "payer_group", "formulary_class"]
+# Margin % is a ratio: it is never summed (the totals row leaves it blank, as on Revenue's items).
 SALES_SUMS = ["qty", "cost", "mrp", "margin", "lines", "cost_missing_lines", "mrp_cost_missing"]
-SALES_FACETS = (tq.Facet("patient_type", "Patient type", order="label"), tq.Facet("category", "Category"),
-                tq.Facet("bucket_label", "Formulary bucket"), tq.Facet("payer_bucket", "Payer", order="label"))
+SALES_FACETS = (tq.Facet("patient_type", "Patient type", order="label"), tq.Facet("region", "Region", order="label"),
+                tq.Facet("material_type", "Material type"), tq.Facet("formulary_status", "Formulary status"),
+                tq.Facet("mnc_group", "MNC group"), tq.Facet("payer_bucket", "Payer", order="label"),
+                tq.Facet("payer_group", "Payer group", order="label"))
 
 GRN_COLUMNS = (
     Column("month", "Month", "text"),
@@ -137,20 +165,29 @@ LABEL_GRN = "Goods receipts (GRN)"
 SOURCE_SALES = ("HIS IP + OP pharmacy sales — HCG's monthly consolidated files, classed by the same "
                 "month's Item Master (formulary build, sales_items)")
 SOURCE_GRN = "SAP goods receipt extracts (curated fact_grn), plant names from dim_plant"
-NOTE_SALES = ("One row per month × hospital × IP/OP × payer × item × formulary class, summed from the sales "
-              "lines. Revenue is the total MRP, cost the total cost price, margin = revenue − cost. A line "
-              "with a blank cost price counts as cost 0, as in HCG's sheet; how many there are and their MRP "
-              "are in the last two columns. Consumables are their own bucket; drugs take the bucket the "
-              "month's Item Master gives them.")
+NOTE_SALES = ("A monthly summary per item, not bill by bill: one row per month × hospital × IP/OP × payer and payer "
+              "group × item × formulary class, summed from the sales lines. Revenue is the total MRP, cost the "
+              "total cost price, margin = revenue − cost and margin % = margin ÷ revenue. A line with a blank cost "
+              "price counts as cost 0, as in HCG's sheet; how many there are and their MRP are in the last two "
+              "columns. Drugs take the formulary status the month's Item Master gives them; consumables have "
+              "none. Each item code is one brand. Payer ids and names are not in this summary (they would add "
+              "about 44% rows): the payers of each hospital are under Formulary Compliance → Consumption by payer "
+              "→ Payers.")
+NOTE_MNC_COLUMN = "The MNC group column is left out until HCG's MNC list is built ({detail})."
+# The line above a file's header row: what one row is, in a sentence.
+CSV_NOTE_SALES = ("HCG IP & OP pharmacy sales by item: a monthly summary per item (one row per month, hospital, IP/OP, "
+                  "payer and item), not bill by bill. No patient, bill or doctor details.")
+CSV_NOTE_GRN = ("HCG goods receipts (SAP): one row per goods-receipt line, prices as SAP holds them. No GR, PO or "
+                "invoice numbers.")
 NOTE_GRN = ("One row per goods-receipt line (SAP movement 101; returns are left out), for every plant in "
             "SAP's extract — not only the units in HCG's purchase scope. Prices are as SAP holds them: a few "
             "lines carry placeholder or mistyped prices, which the dashboard's purchase views clean and this "
             "export does not.")
 NOTE_IDS = ("No patient, bill, invoice, GR or PO numbers are kept in these tables, so none are exported; "
             "nor are doctor names.")
-NOTE_FILTERS = ("Each export holds exactly the rows its table shows: the page filters (hospital, month and, "
-                "on sales, IP/OP, segment and payer) cut the rows first, then the table's own filters and "
-                "search.")
+NOTE_FILTERS = ("Each export holds exactly the rows its table shows: the page filters (hospital, month, the item "
+                "search and, on sales, IP/OP, segment, payer and payer group) cut the rows first, then the "
+                "table's own filters and search.")
 NOTE_UNITS = "Units add vials, tablets and pieces together as they were billed or received."
 
 
@@ -168,12 +205,14 @@ class SalesScope(NamedTuple):
     months: tuple                  # periods 'YYYY-MM'
     ptype: Optional[str]           # 'IP' / 'OP'; None => both
     segment: Optional[str]         # 'onco' / 'non-onco' / 'consumables'; None => all
-    payer: Optional[str]           # 'CASH' / 'CASH(TPA)' / 'GOV'; None => all
+    payers: Optional[tuple]        # payer buckets (line_filters.PAYER_IN); None => all
+    lines: LF.LineFilters = LF.NO_FILTERS   # payer groups and the item search
 
 
 class GrnScope(NamedTuple):
     plant: Optional[str]
     months: tuple
+    lines: LF.LineFilters = LF.NO_FILTERS   # the item search
 
 
 def _sales_path() -> Path:
@@ -184,9 +223,15 @@ def _curated(name: str) -> Path:
     return Path(settings.CURATED_DIR) / f"{name}.parquet"
 
 
+def _tags_stamp() -> tuple:
+    """(region file stamp, MNC list stamp): the sales rows' region and MNC group come from them,
+    so an edited region file or a rebuilt MNC list is picked up without a restart."""
+    return regions.stamp(), item_tags.stamp()[0]
+
+
 def _version() -> tuple:
     """Identity of the published data — the key of the cached meta."""
-    return tuple((str(p), F._stamp(p)) for p in (_sales_path(), _curated(GRN), _curated(PLANTS)))
+    return tuple((str(p), F._stamp(p)) for p in (_sales_path(), _curated(GRN), _curated(PLANTS))) + _tags_stamp()
 
 
 def _require(path: Path, need, optional=(), *, rebuild: str) -> list:
@@ -209,10 +254,13 @@ def _categories(df: pd.DataFrame, cols) -> pd.DataFrame:
     return df
 
 
+DECIMALS = {"inr": 2, "num": 3, "pct": 2}
+
+
 def _round(df: pd.DataFrame, columns) -> pd.DataFrame:
     for c in columns:
-        if c.field in df.columns and c.kind in ("inr", "num") and not pd.api.types.is_integer_dtype(df[c.field]):
-            df[c.field] = df[c.field].astype(float).round(2 if c.kind == "inr" else 3) + 0.0
+        if c.field in df.columns and c.kind in DECIMALS and not pd.api.types.is_integer_dtype(df[c.field]):
+            df[c.field] = df[c.field].astype(float).round(DECIMALS[c.kind]) + 0.0
     return df
 
 
@@ -223,8 +271,22 @@ def _counts(month: pd.Series) -> tuple:
     return tuple(str(m) for m in n.index), {str(m): int(c) for m, c in n.items()}
 
 
+def _item_tags(df: pd.DataFrame) -> pd.DataFrame:
+    """The sales rows' material type, formulary status and MNC group in the dashboards' words
+    (the Material, Status and MNC chips), and the hospital's region. Before HCG's MNC list is
+    built the MNC group is left out (meta says why), as the dashboards hide their MNC chip."""
+    category = df["category"].astype(str)
+    df["material_type"] = category.map(MATERIAL_TYPE_OF_CATEGORY).fillna(category)
+    status = item_tags.status_of(df)
+    df["formulary_status"] = status.map(item_tags.STATUSES).where(status.notna(), item_tags.NO_STATUS_LABEL)
+    if item_tags.mnc_built():
+        df["mnc_group"] = item_tags.mnc_of(df["material"]).map(item_tags.MNC_FILTER)
+    df["region"] = regions.regions_of(df["plant"])
+    return df
+
+
 @lru_cache(maxsize=1)
-def _sales_at(path: str, stamp: tuple) -> Dataset:
+def _sales_at(path: str, stamp: tuple, tags: tuple) -> Dataset:
     df = pd.read_parquet(path, columns=_require(Path(path), SALES_READ, SALES_OPTIONAL, rebuild=REBUILD_SALES))
     for c in SALES_COUNTS:
         if c in df.columns:
@@ -232,8 +294,9 @@ def _sales_at(path: str, stamp: tuple) -> Dataset:
     df = _round(df, SALES_COLUMNS)
     # From the rounded amounts, so every row's revenue - cost - margin is exactly 0 in the file.
     df["margin"] = (df["mrp"] - df["cost"]).round(2) + 0.0
-    # The revenue page's bucket rule (contract C1), so the export and the page cannot disagree.
-    df["bucket_label"] = R.bucket_of(df).map(R.BUCKETS)
+    # Revenue's items rule: margin ÷ MRP, blank where there is no MRP.
+    df["margin_pct"] = (df["margin"] / df["mrp"].where(df["mrp"] != 0) * 100).round(2) + 0.0
+    df = _item_tags(df)
     df = _categories(df, [c.field for c in SALES_COLUMNS if c.kind == "text"])
     df = df.sort_values(SALES_ORDER, kind="mergesort").reset_index(drop=True)
     df = df[[c.field for c in SALES_COLUMNS if c.field in df.columns]]
@@ -245,7 +308,7 @@ def _sales() -> Dataset:
     stamp = F._stamp(p)
     if stamp is None:
         raise HTTPException(status_code=503, detail=NOT_BUILT_SALES)
-    return _sales_at(str(p), stamp)
+    return _sales_at(str(p), stamp, _tags_stamp())
 
 
 def _year_month(df: pd.DataFrame) -> pd.Series:
@@ -317,17 +380,30 @@ def clear_caches() -> None:
 
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
-def _sales_scope(Plant, Month, Type, Segment, Category, Payer) -> SalesScope:
+def _sales_scope(Plant, Month, Type, Segment, Category, Payer, PayerGroup=None, Item=None, Manufacturer=None,
+                 Generic=None) -> SalesScope:
     months = _sales().months                # 503 first: nothing below means anything without data
+    payers = F._payers_arg(Payer)
     return SalesScope(plant=F._plant_arg(Plant), months=S._months_arg(Month, list(months), "sales"),
                       ptype=F._choice(Type, {t: t for t in F.TYPES}, "Type"),
-                      segment=S._category_arg(Segment, Category),
-                      payer=F._choice(Payer, {p: p for p in F.PAYERS}, "Payer"))
+                      segment=S._category_arg(Segment, Category), payers=payers,
+                      lines=LF.line_filters(payers, PayerGroup, Item, Manufacturer, Generic))
 
 
-def _grn_scope(Plant, Month) -> GrnScope:
+def _grn_scope(Plant, Month, Item=None, Manufacturer=None, Generic=None) -> GrnScope:
     months = _grn_months()[0]               # 503 first
-    return GrnScope(plant=F._plant_arg(Plant), months=S._months_arg(Month, list(months), "GRN"))
+    return GrnScope(plant=F._plant_arg(Plant), months=S._months_arg(Month, list(months), "GRN"),
+                    lines=LF.search_arg(Item, Manufacturer, Generic))
+
+
+def _lines_cut(df: pd.DataFrame, payers: Optional[tuple], lines: LF.LineFilters) -> pd.DataFrame:
+    """Rows of `df` in the Payer / PayerGroup picks (when the table has payers) and the item search."""
+    m = np.ones(len(df), dtype=bool)
+    if payers or lines.payer_groups:
+        m &= LF.payer_mask(df, payers, lines).to_numpy(dtype=bool)
+    if lines.searching:
+        m &= LF.search_mask(df, lines).to_numpy(dtype=bool)
+    return df if m.all() else df[m]
 
 
 def _cut(df: pd.DataFrame, every: tuple, sc, month_col: str, **cols) -> pd.DataFrame:
@@ -354,8 +430,8 @@ def _built_at(p: Path) -> Optional[str]:
     return datetime.fromtimestamp(st[0] / 1e9, tz=timezone.utc).isoformat(timespec="seconds") if st else None
 
 
-def _dataset(key: str, label: str, source: str, columns, note: str, params, *, months=(), rows=None,
-             built_at=None, options=None) -> dict:
+def _dataset(key: str, label: str, source: str, columns, note: str, csv_note: str, params, *, months=(),
+             rows=None, built_at=None, options=None) -> dict:
     rows = rows or {}
     return {"key": key, "label": label, "endpoint": f"/export/{key}", "source": source,
             "available": built_at is not None, "built_at": built_at,
@@ -363,7 +439,7 @@ def _dataset(key: str, label: str, source: str, columns, note: str, params, *, m
             "latest": months[-1] if months else None,
             "rows_by_month": rows, "rows": int(sum(rows.values())),
             "columns": [c._asdict() for c in columns], "params": list(params),
-            "options": options or {}, "note": note}
+            "options": options or {}, "note": note, "csv_note": csv_note}
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -381,8 +457,13 @@ def _meta_cached(version: tuple) -> dict:
         s_months, s_rows = _counts(sales.frame["period"])
         s = dict(months=s_months, rows=s_rows, built_at=_built_at(_sales_path()))
         s_cols, s_note = [c for c in SALES_COLUMNS if c.field in sales.frame.columns], NOTE_SALES
+        if "mnc_group" not in sales.frame.columns:
+            s_note = f"{s_note} {NOTE_MNC_COLUMN.format(detail=item_tags.MNC_NOT_BUILT)}"
+        s_payers = [o["key"] for o in LF.payer_options(sales.frame)]
+        s_groups = LF.payer_group_options(sales.frame)
     except HTTPException as e:
         s, s_cols, s_note = {}, SALES_COLUMNS, f"{NOTE_SALES} {e.detail}."
+        s_payers, s_groups = list(F.PAYERS), []
     try:
         g_months, g_rows = _grn_months()
         g, g_note = dict(months=g_months, rows=g_rows, built_at=_built_at(_curated(GRN))), NOTE_GRN
@@ -391,12 +472,14 @@ def _meta_cached(version: tuple) -> dict:
     built = [b for b in (s.get("built_at"), g.get("built_at")) if b]
     return {
         "datasets": [
-            _dataset("sales", LABEL_SALES, SOURCE_SALES, s_cols, s_note,
-                     ("Plant", "Month", "Type", "Segment", "Payer"),
-                     options={"Type": list(F.TYPES), "Payer": list(F.PAYERS),
+            _dataset("sales", LABEL_SALES, SOURCE_SALES, s_cols, s_note, CSV_NOTE_SALES,
+                     ("Plant", "Month", "Type", "Segment", "Payer", "PayerGroup", "Item", "Manufacturer", "Generic"),
+                     options={"Type": list(F.TYPES), "Payer": s_payers,
+                              "PayerGroup": s_groups,
                               "Segment": [{"key": k, "label": v} for k, v in S.CATEGORY_LABELS.items()]},
                      **s),
-            _dataset("grn", LABEL_GRN, SOURCE_GRN, GRN_COLUMNS, g_note, ("Plant", "Month"), **g),
+            _dataset("grn", LABEL_GRN, SOURCE_GRN, GRN_COLUMNS, g_note, CSV_NOTE_GRN,
+                     ("Plant", "Month", "Item", "Manufacturer", "Generic"), **g),
         ],
         "notes": [NOTE_IDS, NOTE_FILTERS, NOTE_UNITS],
         "data_as_of": max(built) if built else None,
@@ -406,25 +489,29 @@ def _meta_cached(version: tuple) -> dict:
 @router.get("/export/sales")
 def export_sales(request: Request, Plant: str = Query(None), Month: str = Query(None),
                  Type: str = Query(None), Segment: str = Query(None), Category: str = Query(None),
-                 Payer: str = Query(None)):
-    sc = _sales_scope(Plant, Month, Type, Segment, Category, Payer)
+                 Payer: str = Query(None), PayerGroup: str = Query(None), Item: str = Query(None),
+                 Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc = _sales_scope(Plant, Month, Type, Segment, Category, Payer, PayerGroup, Item, Manufacturer, Generic)
     data = _sales()
     rows = _cut(data.frame, data.months, sc, "period", patient_type=sc.ptype,
-                category=S.CATEGORIES.get(sc.segment), payer_bucket=sc.payer)
+                material_type=S.CATEGORY_LABELS.get(sc.segment))
+    rows = _lines_cut(rows, sc.payers, sc.lines)
     extra = []
     if sc.ptype:
         extra.append(tq.chip("Type", "Patient type", sc.ptype))
     if sc.segment:
         extra.append(tq.chip("Segment", "Segment", sc.segment, S.CATEGORY_LABELS[sc.segment]))
-    if sc.payer:
-        extra.append(tq.chip("Payer", "Payer", sc.payer))
+    if sc.payers:
+        extra.append(tq.list_chip("Payer", "Payer", sc.payers, {}))
     return F._page(request, rows, sum_cols=SALES_SUMS, facets=SALES_FACETS,
-                   scope=_chips(sc, data.months, *extra))
+                   scope=_chips(sc, data.months, *extra, *LF.chips(sc.lines, tq)))
 
 
 @router.get("/export/grn")
-def export_grn(request: Request, Plant: str = Query(None), Month: str = Query(None)):
-    sc = _grn_scope(Plant, Month)
+def export_grn(request: Request, Plant: str = Query(None), Month: str = Query(None), Item: str = Query(None),
+               Manufacturer: str = Query(None), Generic: str = Query(None)):
+    sc = _grn_scope(Plant, Month, Item, Manufacturer, Generic)
     data = _grn()
-    return F._page(request, _cut(data.frame, data.months, sc, "month"), sum_cols=GRN_SUMS,
-                   facets=GRN_FACETS, scope=_chips(sc, data.months))
+    rows = _lines_cut(_cut(data.frame, data.months, sc, "month"), None, sc.lines)
+    return F._page(request, rows, sum_cols=GRN_SUMS, facets=GRN_FACETS,
+                   scope=_chips(sc, data.months, *LF.chips(sc.lines, tq)))

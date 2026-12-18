@@ -46,14 +46,19 @@ def _json_resp(obj):
 class FakeClient:
     """rounds: what each streamed round says — (prose, [(tool, args), ...]). A streamed call
     WITHOUT tools is the no-tools writing round and takes the next entry of `writes`. Audits
-    answer from `audits` in order (then ok). Every call is recorded with its start and end."""
+    answer from `audits` in order (then ok). A voice turn's summary written again
+    (orch.VOICE_SUMMARY_RETRY_SYSTEM) answers from `summaries` in order (then with no summary),
+    after `summary_delay`. Every call is recorded with its start and end."""
 
-    def __init__(self, rounds=(), audits=(), writes=(), followups=None, audit_delay=0.0):
+    def __init__(self, rounds=(), audits=(), writes=(), followups=None, audit_delay=0.0, summaries=(),
+                 summary_delay=0.0):
         self.rounds = list(rounds)
         self.audits = list(audits)
         self.writes = list(writes)
         self.followups = followups or {"follow_ups": ["Break this down by hospital"]}
         self.audit_delay = audit_delay
+        self.summaries = list(summaries)
+        self.summary_delay = summary_delay
         self.calls: list[tuple] = []
         self._lock = threading.Lock()
         self.chat = NS(completions=NS(create=self.create))
@@ -70,6 +75,10 @@ class FakeClient:
         elif kw.get("model") == orch.MINI_DEPLOYMENT:
             kind = "followups"
             out = _json_resp(self.followups)
+        elif kw["messages"][0]["content"] == orch.VOICE_SUMMARY_RETRY_SYSTEM:
+            kind = "summary"
+            time.sleep(self.summary_delay)
+            out = _json_resp({"voice_summary": self.summaries.pop(0)} if self.summaries else {})
         else:
             kind = "audit"
             time.sleep(self.audit_delay)
@@ -482,7 +491,7 @@ class _WatchedFuture:
 
     def result(self, timeout=None):
         self.sent_before_wait = [e["type"] for e in self.sent]
-        self.spoken_before_wait = self.cue.fired
+        self.spoken_before_wait = self.cue.turn.result is not None
         return ["Which month was lowest?"]
 
     def cancel(self):

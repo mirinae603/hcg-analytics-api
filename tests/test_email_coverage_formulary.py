@@ -7,6 +7,7 @@
 # tests at the end reproduce HCG's KR Aug-26 email figures and skip when the tables are absent.
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlencode
@@ -208,16 +209,30 @@ def test_kr_aug_consumption_table_matches_hcgs_spend_email():
         (pytest.approx(89_803_132.00, abs=0.01), pytest.approx(890_849.24, abs=0.01),
          pytest.approx(1_303_075.32, abs=0.01))
     assert round(onco["formulary_pct"], 2) == 97.62
-    assert onco["restricted_scheme"] == pytest.approx(4_215_314.63, abs=0.01)
-    assert round(onco["restricted_scheme_pct"], 2) == 4.58
-    assert onco["restricted_cash_tpa"] == pytest.approx(40_837_964.65, abs=0.01)
-    assert round(onco["restricted_cash_tpa_pct"], 2) == 44.39
+    # HCG's email was made with payer NAMES: its payer-dependent figures are on HCG's name method in
+    # formulary_validation.json's hcg_method block (restricted 4,215,314.63 = 4.58% and restricted for
+    # cash & TPA 40,837,964.65 = 44.39% of onco; CASH / CASH(TPA) / GOV 42,515,900.84 / 69,442,051.22 /
+    # 12,031,007.45)
+    hm = json.loads((_SUMMARY.parent / "formulary_validation.json").read_text())["months"][AUG]["hcg_method"]["kr"]
+    seg = hm["brand_rules_by_segment"]["onco"]
+    assert (seg["restricted_scheme"]["cost"], round(seg["restricted_scheme"]["share_pct"], 2)) == \
+        (pytest.approx(4_215_314.63, abs=0.01), 4.58)
+    assert (seg["restricted_cash_tpa"]["cost"], round(seg["restricted_cash_tpa"]["share_pct"], 2)) == \
+        (pytest.approx(40_837_964.65, abs=0.01), 44.39)
+    assert hm["by_payer"] == pytest.approx({"CASH": 42_515_900.84, "CASH(TPA)": 69_442_051.22, "GOV": 12_031_007.45},
+                                           abs=0.01)
+    # the dashboard, payer id method (HCG 09-12); the payer-free figures above and below do not move
+    assert onco["restricted_scheme"] == pytest.approx(5_858_466.30, abs=0.01)     # id method 09-12: was 4,215,314.63
+    assert round(onco["restricted_scheme_pct"], 2) == 6.37                        # was 4.58
+    assert onco["restricted_cash_tpa"] == pytest.approx(34_762_982.12, abs=0.01)  # id method 09-12: was 40,837,964.65
+    assert round(onco["restricted_cash_tpa_pct"], 2) == 37.79                     # was 44.39
     non = rows_by(d["consumption"]["rows"], "segment")["non-onco"]
     assert (round(non["formulary_pct"], 2), round(non["oof_pct"], 2), round(non["nf_pct"], 2)) == (87.13, 5.32, 7.55)
     payer = rows_by(d["by_payer"]["rows"], "payer")
-    assert payer["CASH"]["total"] == pytest.approx(42_515_900.84, abs=0.01)
-    assert payer["CASH(TPA)"]["total"] == pytest.approx(69_442_051.22, abs=0.01)
-    assert payer["GOV"]["total"] == pytest.approx(12_031_007.45, abs=0.01)
+    assert payer["CASH"]["total"] == pytest.approx(42_515_900.84, abs=0.01)       # cash bills: unchanged
+    assert payer["CASH(TPA)"]["total"] == pytest.approx(49_162_730.40, abs=0.01)  # id method 09-12: was 69,442,051.22
+    assert payer["GOV"]["total"] == pytest.approx(17_963_102.80, abs=0.01)        # id method 09-12: was 12,031,007.45
+    assert payer["NOT IN PAYER MASTER"]["total"] == pytest.approx(14_347_225.47, abs=0.01)   # new bucket
     assert sum(c["total"] for c in d["by_payer"]["classes"]) == pytest.approx(106_065_428.05, abs=0.05)  # S5 grand total
     h = d["headline"]
     assert h["in_ratio"] == pytest.approx(102_061_364.55 + 1_639_445.05, abs=0.01)

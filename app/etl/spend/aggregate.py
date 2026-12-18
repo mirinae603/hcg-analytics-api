@@ -22,8 +22,11 @@ payer, summed per hospital, patient type, payer and material.
 The out-of-formulary margin is not a sales table: it follows HCG's purchase (GRN) method in
 app/etl/purchase.
 
-Payer bucket and hospital use the formulary build's own lookups, so GOV / CASH / CASH(TPA)
-here are exactly those of the formulary tables.
+Payer bucket, payer group and hospital use the formulary build's own lookups, so GOV / CASH /
+CASH(TPA) (by payer id where the month's lines carry PAYER1ID) and their groups here are exactly
+those of the formulary tables; lines NOT IN PAYER MASTER count in neither the scheme nor the cash
+& TPA tables. HCG's emailed figures were made on its name method: the same scheme and cash rows
+on the name method's buckets are worked out for the validation report only (checks hcg_method).
 """
 from __future__ import annotations
 
@@ -33,7 +36,8 @@ import numpy as np
 import pandas as pd
 
 from app.etl.formulary import config as FC
-from app.etl.formulary.aggregate import _hospital_lookup, _payer_lookup, _r
+from app.etl.formulary import classify as K
+from app.etl.formulary.aggregate import PAYER_JOIN, _hospital_lookup, _r, payer_lookup
 from app.etl.formulary.discover import BuildError
 from app.etl.formulary.extract import cache_paths
 from app.etl.spend import config as C
@@ -111,7 +115,8 @@ def totals(df: pd.DataFrame) -> dict:
 
 
 def cash_totals(df: pd.DataFrame) -> dict:
-    """Actual / potential margin, margin loss and HCG's % (loss / potential) of cash rows."""
+    """Actual / potential margin, margin loss and HCG's % (loss / potential) of cash rows, and how
+    many of their brands are bifurcated (HCG's KR Aug-26 email: 41)."""
     s = {k: float(df[k].sum()) if len(df) else 0.0
          for k in ("actual_margin", "potential_margin", "margin_loss", "used_mrp_value",
                    "suggested_mrp_value", "qty", "cash_qty")}
@@ -123,15 +128,17 @@ def cash_totals(df: pd.DataFrame) -> dict:
             "topline_increase": _r(s["suggested_mrp_value"] - s["used_mrp_value"], 2),
             "qty": _r(s["qty"], 3), "cash_qty": _r(s["cash_qty"], 3),
             "lines": int(df["lines"].sum()) if len(df) else 0,
-            "materials": int(df["material"].nunique()) if len(df) else 0}
+            "materials": int(df["material"].nunique()) if len(df) else 0,
+            "bifurcated_brands": int(df.loc[df["bifurcated"].astype(bool), "material"].nunique()) if len(df) else 0}
 
 
-def healthium(df: pd.DataFrame) -> pd.DataFrame:
-    """Scheme rows of HCG's 'J&J & Covidien vs Healthium' line (SUTURES + Endo groups)."""
+def healthium(df: pd.DataFrame, groups: tuple = C.HEALTHIUM_GROUPS) -> pd.DataFrame:
+    """Scheme rows of HCG's 'J&J & Covidien vs Healthium' line (SUTURES + Endo groups), or of the
+    `groups` named (one part of it)."""
     if "scheme_group" not in df.columns:
         return df.iloc[0:0]
     g = df["scheme_group"].fillna("").astype(str).str.strip().str.upper()
-    return df[g.isin(C.HEALTHIUM_GROUPS)]
+    return df[g.isin(groups)]
 
 
 def _allowance(con, cash_rows: pd.DataFrame, cash_list: pd.DataFrame, bifurcation: dict,
@@ -169,63 +176,43 @@ def _allowance(con, cash_rows: pd.DataFrame, cash_list: pd.DataFrame, bifurcatio
     return m.rename(columns={"s_desc": "material_desc"})[cols], factor
 
 
-def aggregate_month(period: str, *, cache, scheme, cash, bifurcation: dict, payer_master,
-                    overrides: dict, hospitals: dict, con) -> MonthResult:
-    src_path, _ = cache_paths(cache, period)
-    src = str(src_path).replace("'", "''")
-    pay = _payer_lookup(con, period, payer_master, overrides, src)
-    hosp, unmapped, _ = _hospital_lookup(con, hospitals, src)
-    if unmapped:
-        raise BuildError(
-            f"{period}: hospital codes not in hospital_map.csv: "
-            + ", ".join(f"{u['his_code']} ({u['location_name']}, {u['lines']:,} lines)"
-                        for u in unmapped)
-            + " — add them to app/data/reference/hospital_map.csv")
-    con.register("pay_df", pay)
-    con.register("hosp_df", hosp)
-    con.register("sw_df", _switch_frame(scheme))
-    cash_list = _cash_frame(cash)
-    con.register("cash_df", cash_list)
-    con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE l AS
-        SELECT x.period, h.plant, x.his_code AS hospital, h.hosp_name AS hospital_name,
-               x.patient_type, {CATEGORY_SQL} AS category, p.payer_bucket,
-               CASE WHEN x.doctor_id IS NULL THEN '{FC.UNKNOWN_DOCTOR_ID}' ELSE x.doctor_id END
-                   AS doctor_id,
-               CASE WHEN x.doctor_id IS NULL THEN NULL ELSE x.doctor_name END AS doctor_name,
-               coalesce(x.material, '') AS material, x.material_desc, x.generic_name,
-               x.manufacturer, coalesce(x.total_cost, 0) AS cost,
-               coalesce(x.total_mrp, 0) AS mrp, coalesce(x.qty, 0) AS qty
-        FROM read_parquet('{src}') x
-        JOIN pay_df p ON p.pkey = coalesce(x.payer1, '')
-        JOIN hosp_df h ON h.his_code = coalesce(x.his_code, '')""")
-
+def _scheme_rows(con, bucket_col: str = "payer_bucket") -> pd.DataFrame:
+    """GOV lines (on `bucket_col`) of the brands HCG's SCHEME list suggests a switch for, per
+    hospital, patient type, payer group, doctor and material, with HCG's list values."""
     switch = con.execute(f"""
         SELECT l.period, l.plant, l.hospital, l.hospital_name, l.patient_type, l.category,
-               l.doctor_id, l.material, coalesce(s.s_desc, mode(l.material_desc)) AS material_desc,
+               l.payer_group, l.doctor_id, l.material,
+               coalesce(s.s_desc, mode(l.material_desc)) AS material_desc,
                s.hcg_category, s.scheme_group, s.suggested_material, s.suggested_desc, s.attis,
                s.used_price, s.suggested_price,
                sum(l.qty) AS qty, round(sum(l.cost), 2) AS actual_cost, count(*) AS lines
         FROM l JOIN sw_df s ON s.material = l.material
-        WHERE l.payer_bucket = '{C.SCHEME_PAYER}'
+        WHERE l.{bucket_col} = '{C.SCHEME_PAYER}'
         GROUP BY l.period, l.plant, l.hospital, l.hospital_name, l.patient_type, l.category,
-                 l.doctor_id, l.material, s.s_desc, s.hcg_category, s.scheme_group,
+                 l.payer_group, l.doctor_id, l.material, s.s_desc, s.hcg_category, s.scheme_group,
                  s.suggested_material, s.suggested_desc, s.attis, s.used_price,
                  s.suggested_price""").df()
-    switch = _values(switch)
+    return _values(switch)
 
+
+def _cash_rows(con, cash_list: pd.DataFrame, bifurcation: dict, period: str,
+               bucket_col: str = "payer_bucket") -> tuple:
+    """(cash_switch rows, cash_allowance rows): CASH and CASH(TPA) lines (on `bucket_col`) of the
+    brands HCG's CASH&TPA list suggests a switch for, per hospital, patient type, payer, payer
+    group, doctor and material, with the counted qty after HCG's allowance and the margins. The
+    allowance factor is per (plant, material), so the payer-group grain does not change it."""
     payers = ", ".join(f"'{p}'" for p in C.CASH_PAYERS)
     cash_rows = con.execute(f"""
         SELECT l.period, l.plant, l.hospital, l.hospital_name, l.patient_type, l.category,
-               l.payer_bucket, l.doctor_id, l.material,
+               l.{bucket_col} AS payer_bucket, l.payer_group, l.doctor_id, l.material,
                coalesce(s.s_desc, mode(l.material_desc)) AS material_desc, s.hcg_category,
                s.suggested_material, s.suggested_desc, s.used_price, s.used_mrp, s.used_gst,
                s.suggested_price, s.suggested_mrp, s.suggested_gst,
                sum(l.qty) AS qty, round(sum(l.cost), 2) AS actual_cost, count(*) AS lines
         FROM l JOIN cash_df s ON s.material = l.material
-        WHERE l.payer_bucket IN ({payers})
+        WHERE l.{bucket_col} IN ({payers})
         GROUP BY l.period, l.plant, l.hospital, l.hospital_name, l.patient_type, l.category,
-                 l.payer_bucket, l.doctor_id, l.material, s.s_desc, s.hcg_category,
+                 l.{bucket_col}, l.payer_group, l.doctor_id, l.material, s.s_desc, s.hcg_category,
                  s.suggested_material, s.suggested_desc, s.used_price, s.used_mrp, s.used_gst,
                  s.suggested_price, s.suggested_mrp, s.suggested_gst""").df()
     allowance, factor = _allowance(con, cash_rows, cash_list, bifurcation, period)
@@ -234,16 +221,54 @@ def aggregate_month(period: str, *, cache, scheme, cash, bifurcation: dict, paye
                  dtype=float)
     cash_rows["bifurcated"] = [(p, m) in factor for p, m in zip(cash_rows["plant"], cash_rows["material"])]
     cash_rows["qty"] = cash_rows["cash_qty"].astype(float) * f
-    cash_rows = _cash_values(cash_rows)
+    return _cash_values(cash_rows), allowance
+
+
+def aggregate_month(period: str, *, cache, scheme, cash, bifurcation: dict, payer_book,
+                    overrides: dict, hospitals: dict, con, use_ids: bool) -> MonthResult:
+    """One month's spend tables. `use_ids`: the month's lines carry PAYER1ID (payers by id)."""
+    src_path, _ = cache_paths(cache, period)
+    src = str(src_path).replace("'", "''")
+    hosp, unmapped, _ = _hospital_lookup(con, hospitals, src)
+    if unmapped:
+        raise BuildError(
+            f"{period}: hospital codes not in hospital_map.csv: "
+            + ", ".join(f"{u['his_code']} ({u['location_name']}, {u['lines']:,} lines)"
+                        for u in unmapped)
+            + " — add them to app/data/reference/hospital_map.csv")
+    pay = payer_lookup(con, period, payer_book, overrides, hosp, src, use_ids=use_ids)
+    con.register("pay_df", pay)
+    con.register("hosp_df", hosp)
+    con.register("sw_df", _switch_frame(scheme))
+    cash_list = _cash_frame(cash)
+    con.register("cash_df", cash_list)
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE l AS
+        SELECT x.period, h.plant, x.his_code AS hospital, h.hosp_name AS hospital_name,
+               x.patient_type, {CATEGORY_SQL} AS category, p.payer_bucket, p.payer_group,
+               p.payer_bucket_name,
+               CASE WHEN x.doctor_id IS NULL THEN '{FC.UNKNOWN_DOCTOR_ID}' ELSE x.doctor_id END
+                   AS doctor_id,
+               CASE WHEN x.doctor_id IS NULL THEN NULL ELSE x.doctor_name END AS doctor_name,
+               coalesce(x.material, '') AS material, x.material_desc, x.generic_name,
+               x.manufacturer, coalesce(x.total_cost, 0) AS cost,
+               coalesce(x.total_mrp, 0) AS mrp, coalesce(x.qty, 0) AS qty
+        FROM read_parquet('{src}') x
+        JOIN pay_df p ON {PAYER_JOIN}
+        JOIN hosp_df h ON h.his_code = coalesce(x.his_code, '')""")
+
+    switch = _scheme_rows(con)
+    cash_rows, allowance = _cash_rows(con, cash_list, bifurcation, period)
 
     attis_use = con.execute(f"""
         SELECT period, plant, hospital, hospital_name, patient_type, category, payer_bucket,
-               material, mode(material_desc) AS material_desc, mode(generic_name) AS generic_name,
+               payer_group, material, mode(material_desc) AS material_desc,
+               mode(generic_name) AS generic_name,
                round(sum(cost), 2) AS cost, round(sum(mrp), 2) AS mrp, sum(qty) AS qty,
                count(*) AS lines
         FROM l WHERE regexp_matches(upper(coalesce(manufacturer, '')), '{C.ATTIS_MANUFACTURER_RE}')
         GROUP BY period, plant, hospital, hospital_name, patient_type, category, payer_bucket,
-                 material""").df()
+                 payer_group, material""").df()
 
     doctor_names = con.execute(f"""
         SELECT plant, doctor_id, doctor_name, count(*) AS n
@@ -255,6 +280,12 @@ def aggregate_month(period: str, *, cache, scheme, cash, bifurcation: dict, paye
         FROM l WHERE payer_bucket = '{C.SCHEME_PAYER}'""").fetchone()
     kr = switch[switch["plant"].astype(str) == FC.KR_PLANT]
     kr_cash = cash_rows[cash_rows["plant"].astype(str) == FC.KR_PLANT]
+    # HCG's emailed figures, on the name method's buckets (no table is built from these)
+    name_switch = _scheme_rows(con, "payer_bucket_name")
+    name_cash, _ = _cash_rows(con, cash_list, bifurcation, period, "payer_bucket_name")
+    name_kr = name_switch[name_switch["plant"].astype(str) == FC.KR_PLANT]
+    nim = con.execute(f"""SELECT count(*), coalesce(sum(cost), 0) FROM l
+                          WHERE payer_bucket = '{K.NOT_IN_PAYER_MASTER}'""").fetchone()
     checks = {
         "lines": int(con.execute("SELECT count(*) FROM l").fetchone()[0]),
         "gov": {"lines": int(gov[0]), "cost": _r(gov[1], 2), "qty": _r(gov[2], 3)},
@@ -271,6 +302,17 @@ def aggregate_month(period: str, *, cache, scheme, cash, bifurcation: dict, paye
         "attis_consumption": {"lines": int(attis_use["lines"].sum()) if len(attis_use) else 0,
                               "cost": _r(attis_use["cost"].sum(), 2) if len(attis_use) else 0.0,
                               "materials": int(attis_use["material"].nunique())},
+        "not_in_payer_master": {"lines": int(nim[0]), "cost": _r(nim[1], 2)},
+        "hcg_method": {
+            "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+            "scheme": totals(name_switch), "attis": totals(name_switch[name_switch["attis"]]),
+            "healthium": totals(healthium(name_switch)), "cash": cash_totals(name_cash),
+            "kr": {"scheme": totals(name_kr), "attis": totals(name_kr[name_kr["attis"]]),
+                   "healthium": totals(healthium(name_kr)),
+                   # HCG's S6 Summary rows 10-11: the Healthium line's two parts
+                   "healthium_parts": {g.lower(): totals(healthium(name_kr, (g,))) for g in C.HEALTHIUM_GROUPS},
+                   "cash": cash_totals(name_cash[name_cash["plant"].astype(str) == FC.KR_PLANT])},
+        },
     }
     return MonthResult(period, {C.SWITCH: switch, C.ATTIS_USE: attis_use, C.CASH_SWITCH: cash_rows,
                                 C.CASH_ALLOWANCE: allowance}, doctor_names, checks)

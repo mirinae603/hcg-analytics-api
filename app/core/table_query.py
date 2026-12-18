@@ -135,6 +135,31 @@ def plant_chip(code: Optional[str], *, split: bool = True) -> ScopeChip:
     return ScopeChip("Plant", "Hospital", code, plant_label(code), token(code))
 
 
+# Several hospitals' names are listed on a chip up to this many; more are counted.
+PLANTS_NAMED = 3
+
+
+def plants_chip(plants: Optional[Sequence[str]]) -> ScopeChip:
+    """Plant= as applied when it may hold several units: None (all hospitals), one (as
+    plant_chip), or several ('HCG KR, Bangalore + HCG DR, Bangalore', or '5 hospitals')."""
+    if not plants:
+        return plant_chip(None)
+    plants = list(plants)
+    if len(plants) == 1:
+        return plant_chip(plants[0])
+    words = (" + ".join(plant_label(p) for p in plants) if len(plants) <= PLANTS_NAMED
+             else f"{len(plants)} hospitals")
+    return ScopeChip("Plant", "Hospital", ",".join(plants), words, "+".join(token(p) for p in plants))
+
+
+def list_chip(param: str, label: str, values: Sequence[str], labels: Mapping) -> ScopeChip:
+    """A page filter that may hold several values (Region, Payer, Status, ...): their labels
+    joined with ' + '."""
+    values = list(values)
+    return ScopeChip(param, label, ",".join(values), " + ".join(str(labels.get(v, v)) for v in values),
+                     "+".join(token(v) for v in values))
+
+
 def months_chip(months: Sequence[str], every: Sequence[str]) -> ScopeChip:
     """Month= as applied: one month, a list, or every published month."""
     months = list(months)

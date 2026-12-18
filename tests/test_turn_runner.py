@@ -513,3 +513,31 @@ def test_a_cleanup_that_raises_still_finishes_the_turn(factory, monkeypatch, cap
     assert any(r.exc_info and _SECRET in str(r.exc_info[1]) for r in caplog.records)
     turn = [s for s in _TrackedSession.opened if s.thread == runner._thread.ident]
     assert len(turn) == 1 and turn[0].closed
+
+
+# ── a question asked out loud ─────────────────────────────────────────────────
+def _recording(monkeypatch):
+    calls = []
+
+    def _answer(query, history=None, **kw):
+        calls.append(kw)
+        yield from copy.deepcopy(_SCRIPT)
+
+    monkeypatch.setattr("app.ai.orchestrator.answer", _answer)
+    return calls
+
+
+@pytest.mark.parametrize("voice, passed", [(True, {"voice": True}), (False, {})])
+def test_voice_is_passed_to_the_fast_engine_only_on_a_voice_turn(factory, monkeypatch, voice, passed):
+    calls = _recording(monkeypatch)
+    runner = _start(factory, _new_session(factory), voice=voice)
+    asyncio.run(_read(runner))
+    assert runner.wait(_WAIT) and runner.voice is voice
+    assert calls == [passed]
+
+
+def test_deep_mode_never_gets_the_voice_keyword():
+    seen = []
+    deep = types.SimpleNamespace(answer=lambda query, history, **kw: seen.append(kw) or iter(()))
+    list(chat_service._answer_events(deep, "q", [], {"page": "formulary"}, voice=True))
+    assert seen == [{"context": {"page": "formulary"}}]

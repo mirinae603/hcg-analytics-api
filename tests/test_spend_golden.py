@@ -1,15 +1,18 @@
-# tests/test_spend_golden.py — HCG's own KR Aug-26 spend figures, through the API, on the real tables.
+# tests/test_spend_golden.py — HCG's own KR Aug-26 spend figures, and the dashboard's, on the real tables.
 #
-# HCG KR, Bangalore (SAP HC05) is the hospital of HCG's Spend Margin Loss email. The figures
+# HCG KR, Bangalore (SAP HC05) is the hospital of HCG's Spend Margin Loss email. HCG's figures
 # below are the email's / 'HC05 KR Spend Analysis August 26.xlsb' Summary rows 8-14: the whole
 # scheme list, its Attis and J&J & Covidien -> Healthium slices, and the cash & TPA margin loss,
-# at FY 2026-27 list prices. This is the one place they are written down: the app computes
-# everything from the masters and sales; this test sets KR Aug-26 beside HCG's email.
+# at FY 2026-27 list prices. HCG made them with its payer NAMES (its earlier method); the build
+# recomputes them that way in spend_validation.json's hcg_method block, which must equal the email
+# to the paisa. The dashboard (the API) assigns payers by payer id (HCG, 09-12), so its KR figures
+# move: they are pinned separately, each with the name-method figure it replaced and why.
 #
 # Runs only once `python -m app.etl.spend` has published the tables into
 # settings.SPEND_DATA_DIR and Aug-26 is among them.
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -18,12 +21,27 @@ import pytest
 from app.core.config import settings
 
 _SWITCH = Path(settings.SPEND_DATA_DIR) / "scheme_switch.parquet"
+_VALIDATION = Path(settings.SPEND_DATA_DIR) / "spend_validation.json"
 pytestmark = pytest.mark.skipif(not _SWITCH.exists(),
                                 reason="spend tables not built — run python -m app.etl.spend")
 
 MONTH = "2026-08"
-ATTIS = (59_689.63, 28_659.61, 31_030.01, 51.99)        # used, with Attis, saving missed, %
-SCHEME_SAVING = 365_331.00                              # 999,434.25 - 634,103.24
+# HCG's email (name method): used, suggested / with Attis, saving missed, %
+HCG_ATTIS = (59_689.63, 28_659.61, 31_030.01, 51.99)
+HCG_SCHEME = (999_434.25, 634_103.24, 365_331.00, 36.55)
+HCG_HEALTHIUM = (79_074.59, 30_611.27, 48_463.32, 61.29)       # J&J & Covidien -> Healthium
+# Cash & TPA: actual margin, potential margin, margin loss, loss % of potential, MRP uplift
+HCG_CASH = (10_446_684.32, 18_255_008.42, 7_808_324.11, 42.77, 7_847_025.84)
+
+# The dashboard (payer id method, 09-12). KR's credit lines now take the bucket of their payer id in
+# HCG's Nov-2026 payer master: CGHS and other ids HCG's WS column called CASH(TPA) are GOV there,
+# so KR's scheme figures grow and its cash & TPA ones shrink; KR's 18 insurer ids are not in the
+# master (Not in payer master), which leaves the cash & TPA figures too.
+ATTIS = (60_823.10, 29_699.07, 31_124.03, 51.17)               # id method 09-12: was HCG_ATTIS (name method)
+SCHEME = (1_757_245.22, 1_059_252.99, 697_992.23, 39.72)       # id method 09-12: was HCG_SCHEME (name method)
+HEALTHIUM = (255_505.37, 107_805.03, 147_700.34, 57.81)        # id method 09-12: was HCG_HEALTHIUM (name method)
+CASH = (8_255_410.07, 14_400_427.35, 6_145_017.27, 42.67, 5_107_818.31)   # id method 09-12: was HCG_CASH
+_CASH_TABLE = Path(settings.SPEND_DATA_DIR) / "cash_switch.parquet"
 
 
 @pytest.fixture()
@@ -32,17 +50,41 @@ def built():
         pytest.skip(f"not built: {MONTH}")
 
 
-def test_kr_attis_matches_hcg(client, built):
+def _hcg_method() -> dict:
+    return json.loads(_VALIDATION.read_text())["months"][MONTH]["hcg_method"]["kr"]
+
+
+def _saving(got: dict, want: tuple, pct_key: str = "saving_pct") -> None:
+    assert got["used_value"] == pytest.approx(want[0], abs=0.5)
+    assert got["suggested_value"] == pytest.approx(want[1], abs=0.5)
+    assert got["saving_missed"] == pytest.approx(want[2], abs=0.5)
+    assert got[pct_key] == pytest.approx(want[3], abs=0.01)
+
+
+def _cash(got: dict, want: tuple) -> None:
+    actual, potential, loss, pct, uplift = want
+    assert got["actual_margin"] == pytest.approx(actual, abs=0.5)
+    assert got["potential_margin"] == pytest.approx(potential, abs=0.5)
+    assert got["margin_loss"] == pytest.approx(loss, abs=0.5)
+    assert got["loss_pct"] == pytest.approx(pct, abs=0.01)
+    assert got["topline_increase"] == pytest.approx(uplift, abs=0.5)
+
+
+def test_hcgs_own_kr_figures_on_its_name_method(built):
+    hm = _hcg_method()
+    _saving(hm["attis"], HCG_ATTIS)
+    _saving(hm["scheme"], HCG_SCHEME)
+    _saving(hm["healthium"], HCG_HEALTHIUM)
+    _cash(hm["cash"], HCG_CASH)
+
+
+def test_kr_attis_on_the_dashboard(client, built):
     for plant in ("HC05", "KABHK"):
         r = client.get("/spend/attis/overview", params={"Plant": plant, "Month": MONTH})
         assert r.status_code == 200, r.text
         h = r.json()["headline"]
-        used, sug, saving, pct = ATTIS
-        assert h["used_value"] == pytest.approx(used, abs=0.5), plant
-        assert h["suggested_value"] == pytest.approx(sug, abs=0.5), plant
-        assert h["saving_missed"] == pytest.approx(saving, abs=0.5), plant
-        assert h["saving_pct"] == pytest.approx(pct, abs=0.01), plant
-        assert h["scheme_saving_missed"] == pytest.approx(SCHEME_SAVING, abs=0.5), plant
+        _saving(h, ATTIS)
+        assert h["scheme_saving_missed"] == pytest.approx(SCHEME[2], abs=0.5), plant
 
 
 def test_kr_attis_items_add_up_to_the_headline(client, built):
@@ -53,36 +95,20 @@ def test_kr_attis_items_add_up_to_the_headline(client, built):
     assert all(x["used_price"] > x["suggested_price"] for x in rows)
 
 
-SCHEME = (999_434.25, 634_103.24, 365_331.00, 36.55)
-HEALTHIUM = (79_074.59, 30_611.27, 48_463.32, 61.29)           # J&J & Covidien -> Healthium
-# Cash & TPA: actual margin, potential margin, margin loss, loss % of potential, MRP uplift
-CASH = (10_446_684.32, 18_255_008.42, 7_808_324.11, 42.77, 7_847_025.84)
-_CASH_TABLE = Path(settings.SPEND_DATA_DIR) / "cash_switch.parquet"
-
-
-def test_kr_scheme_and_healthium_match_hcg(client, built):
+def test_kr_scheme_and_healthium_on_the_dashboard(client, built):
     if "scheme_group" not in pd.read_parquet(_SWITCH).columns:
         pytest.skip("scheme tables built before Task 3 — rebuild with python -m app.etl.spend")
     r = client.get("/spend/scheme/overview", params={"Plant": "HC05", "Month": MONTH})
     assert r.status_code == 200, r.text
     d = r.json()
-    for got, want in ((d["headline"], SCHEME), (d["groups"]["healthium"], HEALTHIUM)):
-        assert got["used_value"] == pytest.approx(want[0], abs=0.5)
-        assert got["suggested_value"] == pytest.approx(want[1], abs=0.5)
-        assert got["saving_missed"] == pytest.approx(want[2], abs=0.5)
-        assert got["saving_pct"] == pytest.approx(want[3], abs=0.01)
+    _saving(d["headline"], SCHEME)
+    _saving(d["groups"]["healthium"], HEALTHIUM)
     assert d["groups"]["attis"]["saving_missed"] == pytest.approx(ATTIS[2], abs=0.5)
 
 
-def test_kr_cash_and_tpa_margin_loss_matches_hcg(client, built):
+def test_kr_cash_and_tpa_margin_loss_on_the_dashboard(client, built):
     if not _CASH_TABLE.exists():
         pytest.skip("cash & TPA tables not built — rebuild with python -m app.etl.spend")
     r = client.get("/spend/cash/overview", params={"Plant": "HC05", "Month": MONTH})
     assert r.status_code == 200, r.text
-    h = r.json()["headline"]
-    actual, potential, loss, pct, uplift = CASH
-    assert h["actual_margin"] == pytest.approx(actual, abs=0.5)
-    assert h["potential_margin"] == pytest.approx(potential, abs=0.5)
-    assert h["margin_loss"] == pytest.approx(loss, abs=0.5)
-    assert h["loss_pct"] == pytest.approx(pct, abs=0.01)
-    assert h["topline_increase"] == pytest.approx(uplift, abs=0.5)
+    _cash(r.json()["headline"], CASH)

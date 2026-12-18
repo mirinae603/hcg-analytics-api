@@ -9,6 +9,7 @@
 # settings.FORMULARY_DATA_DIR; a month that has not been built is skipped.
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,7 @@ import pytest
 from app.core.config import settings
 
 _SUMMARY = Path(settings.FORMULARY_DATA_DIR) / "formulary_summary.parquet"
+_VALIDATION = Path(settings.FORMULARY_DATA_DIR) / "formulary_validation.json"
 pytestmark = pytest.mark.skipif(not _SUMMARY.exists(),
                                 reason="formulary tables not built — run python -m app.etl.formulary")
 
@@ -72,12 +74,19 @@ def test_kr_august_segments_and_mean(client):
 
 def test_kr_august_scheme_views(client):
     _need("2026-08")
+    # HCG's report, on HCG's payer-name method (formulary_validation.json hcg_method): restricted
+    # 4,347,340.55 (onco 4,215,314.63 = 4.58% of onco drug spend 91,997,056.56), preferred 227,385.07
+    hm = json.loads(_VALIDATION.read_text())["months"]["2026-08"]["hcg_method"]["kr"]
+    assert (hm["restricted"], hm["preferred"]) == pytest.approx((4_347_340.55, 227_385.07), abs=0.5)
+    onco = hm["brand_rules_by_segment"]["onco"]["restricted_scheme"]
+    assert onco["cost"] == pytest.approx(4_215_314.63, abs=0.5) and round(onco["share_pct"], 2) == 4.58
+    # the dashboard, payer id method (HCG 09-12): KR's CGHS and other ids that HCG's payer master puts
+    # in GOV add scheme lines
     sc = overview(client, Plant="HC05", Month="2026-08")["scheme"]
-    assert sc["restricted"]["cost"] == pytest.approx(4_347_340.55, abs=0.5)
-    assert sc["preferred"]["cost"] == pytest.approx(227_385.07, abs=0.5)
-    # HCG's report: onco restricted 4,215,314.63 = 4.58% of onco drug spend 91,997,056.56
-    assert sc["restricted"]["onco"]["cost"] == pytest.approx(4_215_314.63, abs=0.5)
-    assert round(sc["restricted"]["onco"]["share_pct"], 2) == 4.58
+    assert sc["restricted"]["cost"] == pytest.approx(6_189_300.65, abs=0.5)        # id method 09-12: was 4,347,340.55
+    assert sc["preferred"]["cost"] == pytest.approx(552_163.21, abs=0.5)           # id method 09-12: was 227,385.07
+    assert sc["restricted"]["onco"]["cost"] == pytest.approx(5_858_466.30, abs=0.5)  # id method 09-12: was 4,215,314.63
+    assert round(sc["restricted"]["onco"]["share_pct"], 2) == 6.37                 # id method 09-12: was 4.58
 
 
 def test_all_hospitals_pooled_and_months_pool_as_sums(client):

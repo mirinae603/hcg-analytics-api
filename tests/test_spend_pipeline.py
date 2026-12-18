@@ -110,12 +110,13 @@ CASH_KR = {"actual_margin": 1810.0, "potential_margin": 5140.0,
 CASH_ALL = (1810.0 + 1.7 * 200, 5140.0 + 1.7 * 600)
 
 
-def write_sales(path: Path, lines, period="2026-08"):
+def write_sales(path: Path, lines, period="2026-08", payer_ids=None):
+    """The month's line sheet; `payer_ids` ({line index: PAYER1ID}) adds HCG's PAYER1ID column."""
     y, m = map(int, period.split("-"))
     wb = Workbook()
     ws = wb.active
     ws.title = "IP&OP Con Raw"
-    ws.append(LINE_COLS)
+    ws.append(LINE_COLS + (["PAYER1ID"] if payer_ids is not None else []))
     for i, ln in enumerate(lines):
         code = str(ln["code"])
         row = {"Type": ln["typ"], "LOCATIONNAME": ln["hosp"][1],
@@ -129,7 +130,7 @@ def write_sales(path: Path, lines, period="2026-08"):
                "PAYER1": ln["payer"], "BATCHCODE": f"B{i}", "EXPIRYDATE": datetime(2028, 1, 1),
                "LOCATIONID": None, "GENERICNAME": f"GEN {code}", "ISSUECODE": f"PMIS{i}",
                "MANUFACTURERNAME": ln["maker"]}
-        ws.append([row[c] for c in LINE_COLS])
+        ws.append([row[c] for c in LINE_COLS] + ([payer_ids.get(i)] if payer_ids is not None else []))
     wb.save(path)
 
 
@@ -496,3 +497,52 @@ def test_the_build_publishes_brand_blocks_whole(env):
     assert rep["brand_blocks"]["brands"] == 5
     run(env)                                                               # rebuild: replaced, not appended
     assert len(tables(env)[C.BRAND_BLOCKS]) == 5
+
+
+# --- payer groups and the id method ------------------------------------------------------------
+def test_the_tables_carry_the_payer_group(env):
+    run(env)
+    t = tables(env)
+    for name in (C.SWITCH, C.CASH_SWITCH, C.ATTIS_USE):
+        assert "payer_group" in t[name].columns and t[name]["payer_group"].notna().all(), name
+    # August here has no PAYER1ID: matched by name, so credit lines carry no group
+    assert set(t[C.SWITCH]["payer_group"]) == {"Group not available (no payer id)"}
+    assert set(t[C.CASH_SWITCH]["payer_group"]) == {"Cash", "Group not available (no payer id)"}
+
+
+def test_the_allowance_does_not_move_with_the_payer_group_grain(env):
+    rep = run(env)["months"]["2026-08"]
+    cs = tables(env)[C.CASH_SWITCH]
+    kr = cs[cs["plant"] == "HC05"]
+    assert round(float(kr["actual_margin"].sum()), 6) == pytest.approx(CASH_KR["actual_margin"])
+    assert round(float(kr["potential_margin"].sum()), 6) == pytest.approx(CASH_KR["potential_margin"])
+    assert rep["bifurcation"]["counted_qty"] == pytest.approx(6.9 + 1.7)
+    # the cash rows' bifurcated brands are the brands the allowance was worked out for
+    assert rep["cash"]["bifurcated_brands"] == rep["bifurcation"]["brands"] > 0
+    # on a name month the name method's figures are the published ones
+    assert rep["hcg_method"]["scheme"] == rep["scheme"] and rep["hcg_method"]["cash"] == rep["cash"]
+    assert rep["not_in_payer_master"] == {"lines": 0, "cost": 0.0}
+    # HCG's Healthium line in its two parts (S6 Summary rows 10-11), adding up to the line
+    hm = rep["hcg_method"]["kr"]
+    assert set(hm["healthium_parts"]) == {"sutures", "endo"}
+    for f in ("used_value", "suggested_value", "lines"):
+        assert sum(p[f] for p in hm["healthium_parts"].values()) == pytest.approx(hm["healthium"][f]), f
+
+
+IDS = {0: 1001, 1: 5002, 3: 1001, 4: 1001, 5: 1001, 6: 1001, 7: 2001, 8: 1001, 10: 1001, 11: 2002}
+
+
+def test_a_month_with_payer_ids_moves_an_unknown_id_out_of_cash_and_keeps_hcgs_figures(env):
+    """Star Health's id at KR is not in the payer master (only DR has it): line 12 leaves the cash &
+    TPA table for Not in payer master. HCG's emailed figures (its name method) stay in hcg_method."""
+    write_sales(env["dash"] / "IP and OP sales" / "IP & OP Consolidated File August 26.xlsx", LINES, payer_ids=IDS)
+    build_formulary(log=lambda *_: None, data=env["tmp"] / "formulary", **env["dirs"])
+    rep = run(env)["months"]["2026-08"]
+    t = tables(env)
+    assert used_sug(t[C.SWITCH]) == SCHEME_ALL                                  # every GOV line still GOV
+    assert set(t[C.SWITCH]["payer_group"]) == {"ECHS", "Govt Schemes"}
+    cs = t[C.CASH_SWITCH]
+    assert set(cs["payer_bucket"]) == {"CASH"}                                  # line 12 is not in the master
+    assert rep["not_in_payer_master"] == {"lines": 1, "cost": 2700.0}
+    assert rep["hcg_method"]["kr"]["cash"]["actual_margin"] == pytest.approx(CASH_KR["actual_margin"])
+    assert rep["kr"]["cash"]["actual_margin"] < rep["hcg_method"]["kr"]["cash"]["actual_margin"]

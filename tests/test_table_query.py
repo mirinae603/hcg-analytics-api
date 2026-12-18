@@ -230,7 +230,8 @@ def test_formulary_search_is_literal_and_unknown_filters_are_a_400(client, formu
 def test_formulary_lists_unchanged_without_facets(client, formulary_data):
     q = {"Plant": "HC05", "Month": AUG, "Group": "A"}
     plain = get(client, "/formulary/items", **q)
-    assert set(plain) == {"data", "total", "sums"}
+    # the items list also carries the compliance of the items listed (/formulary/items)
+    assert set(plain) == {"data", "total", "sums", "compliance"}
     full = get(client, "/formulary/items", **q, facets=1)
     assert {k: full[k] for k in plain} == plain
     assert set(get(client, "/formulary/items", **q, fields="material,cost")["data"][0]) == {"material", "cost"}

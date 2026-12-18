@@ -10,11 +10,12 @@ rich
 email-validator
 
 openai>=1.30.0
-# Called directly by the app (and the tests): app/ai/tts.py (Azure Speech) and
-# app/ai/deadline_http.py (the spoken summary's client: it rebuilds the connection pool of
-# httpx 0.x's transport with its own httpcore network backend, so not past these majors).
+# Called directly by the app (and the tests): app/ai/tts.py (Azure Speech's REST API).
 httpx>=0.28,<1
-httpcore>=1.0,<2
+# Imported by app/ai/voice_live_session.py (the live voice's connection to Azure Voice Live:
+# websockets.asyncio.client and its additional_headers keyword, from 14). uvicorn[standard] pins
+# only >=13; 17.x runs on the production image's Python 3.11.
+websockets>=14,<18
 python-dotenv>=1.0.0
 duckdb>=1.0.0
 

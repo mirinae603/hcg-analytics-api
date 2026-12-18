@@ -148,7 +148,8 @@ def _view(view, allowed: tuple, key: str) -> tuple[str, bool]:
 
 
 _PAYER_IN = {"CASH": "CASH", "CASH(TPA)": "CASH(TPA)", "CASH (TPA)": "CASH(TPA)", "TPA": "CASH(TPA)",
-             "INSURANCE": "CASH(TPA)", "GOV": "GOV", "GOVT": "GOV", "GOVERNMENT": "GOV", "SCHEME": "GOV"}
+             "INSURANCE": "CASH(TPA)", "GOV": "GOV", "GOVT": "GOV", "GOVERNMENT": "GOV", "SCHEME": "GOV",
+             "NOT IN PAYER MASTER": "NOT IN PAYER MASTER", "NOT-IN-PAYER-MASTER": "NOT IN PAYER MASTER"}
 
 
 def _payer(v) -> Optional[str]:
@@ -585,9 +586,11 @@ def formulary_compliance(Plant=None, Category=None, month=None, payer=None, pati
         rows = [{"patient_type": t["type"], **_f_split(t)} for t in ov["by_type"]]
         return _finish("types", totals, scope, rows, periods, notes=[NOTE_COMPLIANCE_SHORT, note])
     if view == "payers":
-        rows = [{"payer": p, **_f_split(F.formulary_overview(**{**K, "Payer": p})["headline"])} for p in F.PAYERS]
+        payers = [r["payer"] for r in ov["by_payer"]["rows"] if r["payer"] != "ALL"]
+        rows = [{"payer": p, **_f_split(F.formulary_overview(**{**K, "Payer": p})["headline"])} for p in payers]
         return _finish("payers", totals, scope, rows, periods, notes=[
-            NOTE_COMPLIANCE_SHORT, "One row per payer bucket (GOV = scheme patients), whatever the payer filter."])
+            NOTE_COMPLIANCE_SHORT, "One row per payer bucket (GOV = scheme patients; Not in payer master = credit "
+                                   "bills whose payer id is not in HCG's payer master), whatever the payer filter."])
     if view == "classes":
         rows = [{"formulary_class": c["formulary_class"], "group": c["formulary_group"], "drug_cost": _m(c["cost"]),
                  "share_pct": _p(c["share_pct"])} for c in ov["by_class"]]

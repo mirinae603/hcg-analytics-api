@@ -589,6 +589,20 @@ def test_item_master_of_the_month(tmp_path):
         M.load_month_item_master("2026-09", raw)
 
 
+def test_item_master_headed_material_code(tmp_path):
+    """The spend build loads every month's master: HCG's 'Material code' header (June-26
+    re-issue, with an empty 'MNC' column) reads like 'Material'."""
+    dash = tmp_path / "raw" / HASH / DASH
+    (dash / "Item Master Sheet").mkdir(parents=True)
+    write_master(dash / "Item Master Sheet" / "ITEM MASTER FOR FORMULARY COMPLIENCE JUne-26.xlsx",
+                 code_header="Material code", extra_headers=("MNC",))
+    im = M.load_month_item_master("2026-06", tmp_path / "raw")
+    f = M.item_master_frame(im).set_index("material")
+    assert f.loc["101002", "formulary_class"] == "OUT OF FORMULARY"
+    assert f.loc["201002", "tier"] == "P-OPD"
+    assert len(f) == 9
+
+
 def test_main_sheet_cash_list_prices_and_blocks(tmp_path):
     dash = tmp_path / "raw" / HASH / DASH
     dash.mkdir(parents=True)

@@ -33,6 +33,7 @@ from fastapi.params import Query as _QueryParam
 from app.ai import hcg_reports
 from app.api import legacy_kpi
 from app.core import data_access as da
+from app.etl.formulary import classify as K
 
 # Every entry: key -> (callable, display label, accepts Plant?, accepts Category?, one-line
 # description). The callable is the REAL FastAPI route handler, called directly as a plain
@@ -402,9 +403,10 @@ _EXTRA_SCHEMA: dict[str, dict] = {
     "month": {"type": "string", "description": (
         "<<REPORTS>> report keys only: 'Aug', 'August 2026', '2026-08', a comma list ('2026-07,2026-08') or "
         "'all'. Default = the latest month (<<REPORTS_LATEST>>). State the month(s) you used.")},
-    "payer": {"type": "string", "enum": ["CASH", "CASH(TPA)", "GOV"], "description": (
-        "Payer bucket; GOV = scheme patients. brand-rules picks its measure from it; cash-tpa-margin-loss takes "
-        "CASH / CASH(TPA) only.")},
+    "payer": {"type": "string", "enum": list(K.ALL_PAYER_BUCKETS), "description": (
+        "Payer bucket; GOV = scheme patients; NOT IN PAYER MASTER = credit bills whose payer id is not in HCG's "
+        "payer master (formulary-compliance only). brand-rules picks its measure from it; cash-tpa-margin-loss "
+        "takes CASH / CASH(TPA) only.")},
     "patient_type": {"type": "string", "enum": ["IP", "OP"], "description": "Inpatient or outpatient."},
     "segment": {"type": "string", "enum": ["onco", "non-onco", "consumables"],
                 "description": "consumables: spend keys only (compliance covers drugs)."},

@@ -885,7 +885,9 @@ def _sales_rows(sc: Scope, src: dict) -> pd.DataFrame:
     if not months:
         return pd.DataFrame(columns=["period", "plant", "material", "material_desc", "generic_name", "_type",
                                      "_bucket", "mrp", "cost", "qty"])
-    d = RV._cut(RV.sales_items(), RV.Scope(sc.plant, months, sc.ptype, sc.segment, None), plant=False)
+    d = RV._cut(RV.sales_items(), RV.Scope(plants=None, months=months, ptype=sc.ptype,
+                                           segments=(sc.segment,) if sc.segment else None, payers=None),
+                plant=False)
     return d.assign(plant=d["plant"].astype(str), material=d["material"].astype(str),
                     _type=d["category"].astype(str).map(CATEGORY_TYPE), _bucket=RV.bucket_of(d))
 

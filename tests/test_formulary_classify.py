@@ -90,22 +90,22 @@ def test_hcg_segment_column(hcg, want):
 # --- payer bucket ---------------------------------------------------------------------------
 @pytest.mark.parametrize("blank", [None, "", "   ", "Blank", "Blank ", "BLANK", "blank", "\xa0"])
 def test_every_blank_payer_form_is_cash(blank):
-    assert K.payer_bucket(blank, "2026-08", {"BLANK": "GOV"}, {}) == "CASH"
-    assert K.resolve_payer(blank, "2026-08")[1] == "blank"
+    assert K.resolve_payer(blank, "2026-08", {"BLANK": "GOV"}, {})[0] == "CASH"
+    assert K.resolve_payer(blank, "2026-08")[1] == K.MATCH_CASH
 
 
 def test_payer_names_match_after_whitespace_and_case_but_keep_punctuation():
     master = {"CENTRAL GOVERNMENT HEALTH SCHEME (CGHS)": "CASH(TPA)",
               "CENTRAL GOVERNMENT HEALTH SCHEME-CGHS": "GOV"}
-    assert K.payer_bucket("Central  Government\xa0Health Scheme (CGHS) ", "2026-08", master) == "CASH(TPA)"
-    assert K.payer_bucket("Central Government Health Scheme-CGHS", "2026-08", master) == "GOV"
+    assert K.resolve_payer("Central  Government\xa0Health Scheme (CGHS) ", "2026-08", master)[0] == "CASH(TPA)"
+    assert K.resolve_payer("Central Government Health Scheme-CGHS", "2026-08", master)[0] == "GOV"
     # punctuation is NOT stripped: '(CGHS)' without the space is a different payer
     assert K.resolve_payer("Central Government Health Scheme(CGHS)", "2026-08", master) == \
-        ("CASH(TPA)", "unmatched")
+        ("CASH(TPA)", K.MATCH_NAME_UNMATCHED)
 
 
 def test_an_unmatched_payer_defaults_to_cash_tpa():
-    assert K.resolve_payer("NEW INSURER LTD", "2026-08", {}, {}) == ("CASH(TPA)", "unmatched")
+    assert K.resolve_payer("NEW INSURER LTD", "2026-08", {}, {}) == ("CASH(TPA)", K.MATCH_NAME_UNMATCHED)
 
 
 def test_overrides_win_over_the_master_and_respect_their_period():
@@ -116,18 +116,18 @@ def test_overrides_win_over_the_master_and_respect_their_period():
                                                    ("2026-07", None, "CASH(TPA)")],
         "YSR AROGYASRI": [(None, None, "GOV")],
     }
-    assert K.resolve_payer("BESCOM IP AGREEMENT", "2026-06", master, overrides) == ("CASH(TPA)", "override")
-    assert K.resolve_payer("BESCOM IP AGREEMENT", "2026-07", master, overrides) == ("GOV", "override")
-    assert K.payer_bucket("Oil and Natural Gas Corporation (ONGC)", "2026-06", master, overrides) == "GOV"
-    assert K.payer_bucket("OIL AND NATURAL GAS CORPORATION (ONGC)", "2026-08", master, overrides) == "CASH(TPA)"
-    assert K.payer_bucket("YSR AROGYASRI", "2025-01", {}, overrides) == "GOV"
+    assert K.resolve_payer("BESCOM IP AGREEMENT", "2026-06", master, overrides) == ("CASH(TPA)", K.MATCH_NAME_OVERRIDE)
+    assert K.resolve_payer("BESCOM IP AGREEMENT", "2026-07", master, overrides) == ("GOV", K.MATCH_NAME_OVERRIDE)
+    assert K.resolve_payer("Oil and Natural Gas Corporation (ONGC)", "2026-06", master, overrides)[0] == "GOV"
+    assert K.resolve_payer("OIL AND NATURAL GAS CORPORATION (ONGC)", "2026-08", master, overrides)[0] == "CASH(TPA)"
+    assert K.resolve_payer("YSR AROGYASRI", "2025-01", {}, overrides)[0] == "GOV"
 
 
 def test_a_closed_override_range_falls_back_to_the_master_outside_it():
     overrides = {"X SCHEME": [("2026-07", "2026-07", "GOV")]}
     assert K.resolve_payer("X SCHEME", "2026-07", {"X SCHEME": "CASH(TPA)"}, overrides)[0] == "GOV"
     assert K.resolve_payer("X SCHEME", "2026-08", {"X SCHEME": "CASH(TPA)"}, overrides) == \
-        ("CASH(TPA)", "master")
+        ("CASH(TPA)", K.MATCH_NAME_MASTER)
 
 
 def test_payer_master_first_row_in_sheet_order_wins_and_conflicts_are_reported():

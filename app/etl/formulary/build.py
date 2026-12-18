@@ -9,8 +9,9 @@ Usage (run by hand on the machine that has HCG's files; ~3 min per month to read
     python -m app.etl.formulary --limit 5000 --months 2026-08   # smoke test, never publishes
 
 Steps per month: stream the consolidated sales sheet into the line cache (outside the
-repo) -> classify with that month's Item Master, the Payer Master and our reference files
--> aggregate -> validate. Only when every month passes are the tables published, into
+repo) -> classify with that month's Item Master, the payer master (by payer id when the month's
+lines carry PAYER1ID, else by HCG's name method) and our reference files -> aggregate ->
+validate. Only when every month passes are the tables published, into
 FORMULARY_DATA_DIR: written to temp files, then os.replace'd; rebuilding some months
 replaces only those months' rows. formulary_validation.json is written last.
 
@@ -35,29 +36,34 @@ from app.etl.formulary import classify as K
 from app.etl.formulary import config as C
 from app.etl.formulary import validate as V
 from app.etl.formulary.aggregate import (MonthResult, aggregate_month, apply_doctor_names,
-                                         connect, doctor_name_map)
+                                         apply_payer_names, connect, doctor_name_map, payer_name_map)
 from app.etl.formulary.discover import BuildError, discover, select_periods
 from app.etl.formulary.extract import cache_paths, cached_periods, extract_month, read_sidecar
 from app.etl.formulary.masters import (load_brand_rules, load_hospital_map, load_item_master,
-                                       load_payer_master, load_payer_overrides)
+                                       load_payer_book, load_payer_category_choices, load_payer_overrides)
 
 SORT_KEYS = {
-    C.SUMMARY: ["period", "plant", "patient_type", "category", "payer_bucket", "formulary_class"],
-    C.BY_DOCTOR: ["period", "plant", "patient_type", "category", "payer_bucket",
+    C.SUMMARY: ["period", "plant", "patient_type", "category", "payer_bucket", "payer_group",
+                "formulary_class"],
+    C.BY_DOCTOR: ["period", "plant", "patient_type", "category", "payer_bucket", "payer_group",
                   "formulary_group", "doctor_id"],
-    C.BY_ITEM: ["period", "plant", "patient_type", "payer_bucket", "material"],
-    C.DOCTOR_ITEM: ["period", "plant", "payer_bucket", "doctor_id", "material"],
-    C.RULE_BREACH: ["measure", "period", "plant", "patient_type", "payer_bucket", "doctor_id",
-                    "material"],
+    C.BY_ITEM: ["period", "plant", "patient_type", "payer_bucket", "payer_group", "material"],
+    C.DOCTOR_ITEM: ["period", "plant", "payer_bucket", "payer_group", "doctor_id", "material"],
+    C.RULE_BREACH: ["measure", "period", "plant", "patient_type", "payer_bucket", "payer_group",
+                    "doctor_id", "material"],
     C.RULE_BOOK: ["period", "material"],
-    C.SALES_ITEMS: ["period", "plant", "patient_type", "payer_bucket", "material"],
+    C.SALES_ITEMS: ["period", "plant", "patient_type", "payer_bucket", "payer_group", "material"],
+    # every grain column: a name month's lines differ by match and name only (no payer id)
+    C.PAYERS: ["period", "plant", "patient_type", "category", "payer_bucket", "payer_group", "payer_match",
+               "payer_id", "payer_name", "formulary_group"],
+    C.PRODUCTS: ["period", "material"],
 }
 INT_COLS = ("lines", "cost_missing_lines")
 FLOAT_COLS = ("cost", "mrp", "qty", "mrp_cost_missing")
 # The tables that hold every published line: a month of formulary_summary is in sales_items too
 # (validate checks that they add up). The other tables hold a part of the lines (drugs, out-of-
 # and non-formulary items, brand-rule measures) and can lack a month.
-EVERY_LINE_TABLES = (C.SUMMARY, C.SALES_ITEMS)
+EVERY_LINE_TABLES = (C.SUMMARY, C.SALES_ITEMS, C.PAYERS)
 
 
 def _log(msg: str) -> None:
@@ -182,6 +188,9 @@ def merge_tables(results: list, data=None) -> dict:
         df = pd.concat(parts, ignore_index=True)
         if name in (C.BY_DOCTOR, C.DOCTOR_ITEM, C.RULE_BREACH):
             df = apply_doctor_names(df, names)
+        if name == C.PAYERS:
+            # one name per (plant, payer id) across every month published, the most frequent
+            df = apply_payer_names(df, payer_name_map(df))
         _check_columns(name, df)
         merged[name] = _tidy(name, df)
     return merged
@@ -218,7 +227,8 @@ def publish(merged: dict, report: dict, data=None) -> dict:
     return sizes
 
 
-def full_report(month_reports: dict, pm, overrides, hospitals, data=None, rules=(), warnings=()) -> dict:
+def full_report(month_reports: dict, book, overrides, hospitals, data=None, rules=(), warnings=(),
+                choices=None) -> dict:
     """The new months' reports merged into the published validation file. `warnings` are this
     run's discovery notes (manifest.warnings): the files in HCG's folders it did not read and
     why, and an Item Master with no sales month. They describe the raw folder as it is now, so
@@ -246,12 +256,17 @@ def full_report(month_reports: dict, pm, overrides, hospitals, data=None, rules=
             "groups": "A = class starting FORMULARY, B = OUT OF FORMULARY, C = NON FORMULARY",
             "compliance": "pooled = A/(A+B) over drugs; mean = average of the onco and "
                           "non-onco ratios; ratio of sums, never an average of percentages",
-            "payer": "blank -> CASH; payer_overrides.csv; Payer Master first row by "
-                     "CUSTOMERNAME; else CASH(TPA)",
+            "payer": "id months: (plant, PAYER1ID) -> payer master CUSTOMERID, then AGREEMENTID at the "
+                     "same unit; never by name; no match -> NOT IN PAYER MASTER; blank payer -> CASH. "
+                     "Months without PAYER1ID: blank -> CASH; payer_overrides.csv; Payer Master 'Final "
+                     "after Discussion' first row by CUSTOMERNAME; else CASH(TPA)",
+            "payer_group": "the payer master's 'Payer Group Mapping' of the matched row; Cash for a cash "
+                           "bill; 'Not in payer master'; 'Group not available (no payer id)' in a month "
+                           "matched by name",
         },
         # the brand rules the published tables were built with (the API serves these)
         "brand_rules": [r.as_dict() for r in rules],
-        "payer_master": V.payer_master_report(pm, overrides),
+        "payer_master": V.payer_master_report(book, overrides, choices or {}),
         "hospital_map": {"file": C.HOSPITAL_MAP_FILE, "hospitals": len(hospitals)},
         "months": months,
     }
@@ -278,11 +293,13 @@ def build(months=None, *, raw=None, cache=None, data=None, reference=None,
         check_kept_months(periods, manifest, cache=cache, data=data, from_cache=from_cache)
     hospitals = load_hospital_map(reference)
     overrides = load_payer_overrides(reference)
-    pm = load_payer_master(manifest.payer_master)
+    choices = load_payer_category_choices(reference)
+    book = load_payer_book(manifest.payer_master, choices)
     rules = load_brand_rules(reference)
-    log(f"[formulary] months {', '.join(periods)}; payer master {pm.rows:,} rows, "
-        f"{len(pm.names):,} names; {sum(len(v) for v in overrides.values())} overrides; "
-        f"{len(rules)} brand-rule measures; "
+    log(f"[formulary] months {', '.join(periods)}; payer master id sheet {book.id_sheet!r}: "
+        f"{len(book.customers):,} customers, {len(book.agreements):,} agreements, {len(choices)} category "
+        f"choices; name sheet {book.name_sheet!r}: {len(book.names):,} names; "
+        f"{sum(len(v) for v in overrides.values())} overrides; {len(rules)} brand-rule measures; "
         f"{len(hospitals)} hospitals mapped")
     publishing = not dry_run and not limit
 
@@ -303,8 +320,9 @@ def build(months=None, *, raw=None, cache=None, data=None, reference=None,
                     sidecar = extract_month(manifest.sales[p], p, work_cache, limit=limit, log=log)
                 im = load_item_master(manifest.item_masters[p])
                 res: MonthResult = aggregate_month(
-                    p, cache=work_cache, item_master=im, payer_master=pm, overrides=overrides,
-                    hospitals=hospitals, has_hcg=sidecar["has_hcg_columns"], con=con, rules=rules)
+                    p, cache=work_cache, item_master=im, payer_book=book, overrides=overrides,
+                    hospitals=hospitals, has_hcg=sidecar["has_hcg_columns"],
+                    use_ids=sidecar["payer_id_source"] is not None, con=con, rules=rules)
                 rep = V.month_report(period=p, sidecar=sidecar, item_master=im, result=res,
                                      rules=rules)
                 rep["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -315,13 +333,14 @@ def build(months=None, *, raw=None, cache=None, data=None, reference=None,
                 log(summary_line(rep))
                 problems = V.abort_reasons(rep)
                 if problems:
-                    _save_failed(reports, pm, overrides, hospitals, cache, data, rules, manifest.warnings)
+                    _save_failed(reports, book, overrides, hospitals, cache, data, rules, manifest.warnings,
+                                 choices)
                     raise BuildError("validation failed, nothing published:\n  "
                                      + "\n  ".join(problems))
         finally:
             con.close()
 
-    report = full_report(reports, pm, overrides, hospitals, data, rules, manifest.warnings)
+    report = full_report(reports, book, overrides, hospitals, data, rules, manifest.warnings, choices)
     if publishing:
         merged = merge_tables(results, data)
         sizes = publish(merged, report, data)
@@ -339,11 +358,11 @@ def build(months=None, *, raw=None, cache=None, data=None, reference=None,
     return report
 
 
-def _save_failed(reports, pm, overrides, hospitals, cache, data, rules=(), warnings=()) -> None:
+def _save_failed(reports, book, overrides, hospitals, cache, data, rules=(), warnings=(), choices=None) -> None:
     try:
         out = C.cache_dir(cache) / "formulary_validation.failed.json"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(full_report(reports, pm, overrides, hospitals, data, rules, warnings),
+        out.write_text(json.dumps(full_report(reports, book, overrides, hospitals, data, rules, warnings, choices),
                                   indent=1, ensure_ascii=False) + "\n")
         _log(f"[formulary] failing report saved to {out}")
     except Exception:
@@ -380,6 +399,10 @@ def list_files(raw=None, cache=None, reference=None, data=None, log=_log) -> Non
     cached = set(cached_periods(cache))
     log(f"raw folder:   {m.raw_dir}")
     log(f"payer master: {m.payer_master.name if m.payer_master else 'MISSING'}")
+    if m.payer_master:
+        book = load_payer_book(m.payer_master, load_payer_category_choices(reference))
+        log(f"              id sheet {book.id_sheet!r} ({len(book.customers):,} customers, "
+            f"{len(book.agreements):,} agreements); name sheet {book.name_sheet!r}")
     log(f"cache:        {C.cache_dir(cache)}")
     log(f"output:       {C.data_dir(data)}")
     for p in sorted(set(m.sales) | set(m.item_masters) | cached):

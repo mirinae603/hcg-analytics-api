@@ -13,6 +13,7 @@ except Exception:
 
 from app.api.api_router import api_router
 from app.core.config import settings
+from app.core.origins import allowed_origins, origin_regex
 
 
 @asynccontextmanager
@@ -36,12 +37,13 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title=settings.PROJECT_NAME, lifespan=lifespan)
 
-# Only the dashboard's own origins may call the API from a browser. The frontend sends a
-# bearer token in a header, never a cookie, so credentialed CORS is not needed.
+# Only the dashboard's own origins may call the API from a browser (app/core/origins.py, which
+# the live voice socket checks too). The frontend sends a bearer token in a header, never a
+# cookie, so credentialed CORS is not needed.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
-    allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
+    allow_origins=allowed_origins(),
+    allow_origin_regex=origin_regex(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

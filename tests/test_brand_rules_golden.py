@@ -32,11 +32,35 @@ def _built() -> bool:
 pytestmark = pytest.mark.skipif(not _built(), reason="brand rules not built — run python -m app.etl.formulary --from-cache")
 
 # measure -> (cost, lines, onco cost, onco % of onco consumption, non-onco cost, non-onco %)
-KR_AUG = {
+# HCG's KR Aug-26 report, made with payer NAMES: the build recomputes it that way in
+# formulary_validation.json's hcg_method block.
+HCG_KR_AUG = {
     "restricted_scheme": (4_347_340.55, 953, 4_215_314.63, 4.58, 132_025.92, 0.94),
     "preferred_scheme": (227_385.07, 500, 169_903.61, 0.18, 57_481.46, 0.41),
     "restricted_cash_tpa": (45_192_099.74, None, 40_837_964.65, 44.39, 4_354_135.09, 30.95),
 }
+# The dashboard assigns payers by payer id (HCG, 09-12): KR's CGHS and other ids HCG's WS column
+# called CASH(TPA) are GOV in HCG's payer master, so the scheme measures grow; those ids and KR's 18
+# insurer ids not in the master (Not in payer master) leave restricted-for-cash & TPA.
+KR_AUG = {
+    "restricted_scheme": (6_189_300.65, 1773, 5_858_466.30, 6.37, 330_834.35, 2.35),   # id method 09-12: was HCG_KR_AUG
+    "preferred_scheme": (552_163.21, 992, 294_194.47, 0.32, 257_968.74, 1.83),        # id method 09-12: was HCG_KR_AUG
+    "restricted_cash_tpa": (38_497_899.39, 10581, 34_762_982.12, 37.79, 3_734_917.27, 26.55),  # id method 09-12
+}
+
+
+@pytest.mark.parametrize("measure", sorted(HCG_KR_AUG))
+def test_hcgs_kr_aug_brand_figures_on_its_name_method(measure):
+    hm = json.loads(_V.read_text())["months"]["2026-08"]["hcg_method"]["kr"]
+    cost, lines, onco, onco_pct, non, non_pct = HCG_KR_AUG[measure]
+    assert hm["brand_rules"][measure]["cost"] == pytest.approx(cost, abs=0.5)
+    if lines is not None:
+        assert hm["brand_rules"][measure]["lines"] == lines
+    seg = hm["brand_rules_by_segment"]
+    assert seg["onco"][measure]["cost"] == pytest.approx(onco, abs=0.5)
+    assert seg["onco"][measure]["share_pct"] == pytest.approx(onco_pct, abs=0.005)
+    assert seg["non-onco"][measure]["cost"] == pytest.approx(non, abs=0.5)
+    assert seg["non-onco"][measure]["share_pct"] == pytest.approx(non_pct, abs=0.005)
 
 
 def overview(client):
@@ -46,7 +70,7 @@ def overview(client):
 
 
 @pytest.mark.parametrize("measure", sorted(KR_AUG))
-def test_kr_aug_brand_figures_match_hcg(client, measure):
+def test_kr_aug_brand_figures_on_the_dashboard(client, measure):
     m = overview(client)[measure]
     cost, lines, onco, onco_pct, non, non_pct = KR_AUG[measure]
     assert m["cost"] == pytest.approx(cost, abs=0.5)

@@ -71,15 +71,28 @@ def header_key(v) -> str:
 
 def find_header(rows: Iterator[list], must_have, scan: int = HEADER_SCAN_ROWS):
     """(row index, normalised header list) of the first row within `scan` rows that
-    contains every name in must_have; (None, None) if there is none."""
-    need = {header_key(n) for n in must_have}
+    contains every name in must_have; (None, None) if there is none. An item of must_have
+    may be a tuple of alternatives, any one of which satisfies it (HCG renamed the Item
+    Master's 'Material' to 'Material code')."""
+    need = [frozenset(header_key(a) for a in (n if isinstance(n, tuple) else (n,)))
+            for n in must_have]
     for i, row in enumerate(rows):
         if i >= scan:
             break
         hdr = [header_key(v) for v in (row or ())]
-        if need <= set(hdr):
+        have = set(hdr)
+        if all(alts & have for alts in need):
             return i, hdr
     return None, None
+
+
+def first_index(hdr: list, names) -> Optional[int]:
+    """Index in a normalised header of the first of `names` (in `names` order) it holds."""
+    for n in names:
+        k = header_key(n)
+        if k in hdr:
+            return hdr.index(k)
+    return None
 
 
 # --------------------------------------------------------------------------- #

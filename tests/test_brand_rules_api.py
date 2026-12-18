@@ -244,3 +244,29 @@ def test_no_patient_fields(client, rules_data):
                  "/formulary/rules/book"):
         text = json.dumps(get(client, path)).lower()
         assert not any(f'"{b}"' in text for b in bad), path
+
+
+# ---------- v8: units, regions, years; status and MNC are reported, not applied ----------
+
+def test_units_regions_and_years(client, rules_data):
+    (rules_data / "reference" / "plant_region.csv").write_text(
+        "plant,region,source,note\nHC05,Karnataka,test,\nHC06,Karnataka,test,\n")
+    both = get(client, "/formulary/rules/overview", Plant="HC05,HC06", Month=AUG)
+    assert both["drug_spend"] == get(client, "/formulary/rules/overview", Region="Karnataka", Month=AUG)["drug_spend"]
+    # KR 1700 + DR 1040 drug spend; Rajkot (not in the region file) is left out
+    assert both["drug_spend"]["total"] == 2740.0
+    assert both["scope"]["plants"] == ["HC05", "HC06"] and any("units picked are marked" in n for n in both["notes"])
+    assert get(client, "/formulary/rules/overview", FY="2026-27")["scope"]["months"] == [JUL, AUG]
+    items = get(client, "/formulary/rules/items", Region="Karnataka", Month=AUG)
+    assert {r["material"] for r in items["data"]} == {"100001", "100003"}
+
+
+def test_status_and_mnc_are_reported_not_applied(client, rules_data):
+    plain = get(client, "/formulary/rules/overview", Plant="HC05", Month=AUG)
+    d = get(client, "/formulary/rules/overview", Plant="HC05", Month=AUG, Status="formulary")
+    assert d["measures"] == plain["measures"]
+    assert d["scope"]["not_applied"] == [{"filter": "Status", "why": formulary.WHY_STATUS_RULES}]
+    assert formulary.WHY_STATUS_RULES in d["notes"]
+    items = get(client, "/formulary/rules/items", Plant="HC05", Month=AUG, Status="out-of-formulary")
+    assert items["not_applied"][0]["filter"] == "Status"
+    assert items["data"] == get(client, "/formulary/rules/items", Plant="HC05", Month=AUG)["data"]

@@ -1,5 +1,5 @@
 {
- "built_at": "2026-10-22T21:34:41+00:00",
+ "built_at": "2026-12-09T12:08:43+00:00",
  "generator": "python -m app.etl.spend",
  "periods": [
   "2026-06",
@@ -9,6 +9,8 @@
  "latest": "2026-08",
  "rules": {
   "scheme_patient": "payer bucket GOV (the formulary build's payer rules), IP and OP",
+  "payer_group": "the formulary build's (the payer master's 'Payer Group Mapping'); lines NOT IN PAYER MASTER count in neither the scheme nor the cash & TPA tables",
+  "hcg_method": "each month's hcg_method block: the same figures on HCG's name method (the payer buckets HCG's emailed figures were made with), for the check against them",
   "switch": "the line's material has a suggested brand in HCG's SCHEME list",
   "values": "qty x FY price-list price (HCG Pharma selling price excl GST) of the used brand and of the suggested brand; saving missed = used - suggested; % = saving missed / used",
   "attis": "the suggested brand is an Attis brand ('Attis Brand' in the list)",
@@ -123,7 +125,8 @@
     "qty": 310897.5,
     "cash_qty": 319436.0,
     "lines": 95684,
-    "materials": 430
+    "materials": 430,
+    "bifurcated_brands": 40
    },
    "bifurcation": {
     "brands": 40,
@@ -170,13 +173,125 @@
      "qty": 67170.4,
      "cash_qty": 68073.0,
      "lines": 28125,
-     "materials": 163
+     "materials": 163,
+     "bifurcated_brands": 33
     }
    },
    "attis_consumption": {
     "lines": 6173,
     "cost": 8672663.21,
     "materials": 27
+   },
+   "not_in_payer_master": {
+    "lines": 0,
+    "cost": 0.0
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "scheme": {
+     "used_value": 16798304.97,
+     "suggested_value": 10633461.8,
+     "saving_missed": 6164843.16,
+     "saving_pct": 36.6992,
+     "qty": 301329.0,
+     "lines": 74566,
+     "materials": 722
+    },
+    "attis": {
+     "used_value": 577552.61,
+     "suggested_value": 319900.77,
+     "saving_missed": 257651.84,
+     "saving_pct": 44.611,
+     "qty": 1086.0,
+     "lines": 495,
+     "materials": 25
+    },
+    "healthium": {
+     "used_value": 1718312.34,
+     "suggested_value": 677799.85,
+     "saving_missed": 1040512.49,
+     "saving_pct": 60.5543,
+     "qty": 2317.0,
+     "lines": 1597,
+     "materials": 88
+    },
+    "cash": {
+     "actual_margin": 32636494.66,
+     "potential_margin": 56259693.24,
+     "margin_loss": 23623198.57,
+     "loss_pct": 41.9896,
+     "used_mrp_value": 66563405.43,
+     "suggested_mrp_value": 89717993.97,
+     "topline_increase": 23154588.54,
+     "qty": 310897.5,
+     "cash_qty": 319436.0,
+     "lines": 95684,
+     "materials": 430,
+     "bifurcated_brands": 40
+    },
+    "kr": {
+     "scheme": {
+      "used_value": 1280205.91,
+      "suggested_value": 764909.47,
+      "saving_missed": 515296.44,
+      "saving_pct": 40.2511,
+      "qty": 7463.0,
+      "lines": 2769,
+      "materials": 178
+     },
+     "attis": {
+      "used_value": 81284.71,
+      "suggested_value": 39346.55,
+      "saving_missed": 41938.16,
+      "saving_pct": 51.5942,
+      "qty": 163.0,
+      "lines": 48,
+      "materials": 14
+     },
+     "healthium": {
+      "used_value": 146431.95,
+      "suggested_value": 67576.12,
+      "saving_missed": 78855.84,
+      "saving_pct": 53.8515,
+      "qty": 94.0,
+      "lines": 49,
+      "materials": 26
+     },
+     "healthium_parts": {
+      "sutures": {
+       "used_value": 44312.63,
+       "suggested_value": 14619.37,
+       "saving_missed": 29693.26,
+       "saving_pct": 67.0086,
+       "qty": 87.0,
+       "lines": 46,
+       "materials": 24
+      },
+      "endo": {
+       "used_value": 102119.32,
+       "suggested_value": 52956.75,
+       "saving_missed": 49162.57,
+       "saving_pct": 48.1423,
+       "qty": 7.0,
+       "lines": 3,
+       "materials": 2
+      }
+     },
+     "cash": {
+      "actual_margin": 10479026.54,
+      "potential_margin": 17790521.46,
+      "margin_loss": 7311494.92,
+      "loss_pct": 41.0977,
+      "used_mrp_value": 21654709.03,
+      "suggested_mrp_value": 29207880.63,
+      "topline_increase": 7553171.6,
+      "qty": 67170.4,
+      "cash_qty": 68073.0,
+      "lines": 28125,
+      "materials": 163,
+      "bifurcated_brands": 33
+     }
+    }
    },
    "warnings": []
   },
@@ -228,7 +343,8 @@
     "qty": 330372.0,
     "cash_qty": 340688.0,
     "lines": 101561,
-    "materials": 431
+    "materials": 431,
+    "bifurcated_brands": 41
    },
    "bifurcation": {
     "brands": 41,
@@ -275,13 +391,125 @@
      "qty": 60716.7,
      "cash_qty": 62586.0,
      "lines": 27202,
-     "materials": 162
+     "materials": 162,
+     "bifurcated_brands": 36
     }
    },
    "attis_consumption": {
     "lines": 6078,
     "cost": 8637173.86,
     "materials": 26
+   },
+   "not_in_payer_master": {
+    "lines": 0,
+    "cost": 0.0
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "scheme": {
+     "used_value": 18461606.77,
+     "suggested_value": 11638438.06,
+     "saving_missed": 6823168.71,
+     "saving_pct": 36.9587,
+     "qty": 303207.0,
+     "lines": 74612,
+     "materials": 702
+    },
+    "attis": {
+     "used_value": 595087.8,
+     "suggested_value": 352958.04,
+     "saving_missed": 242129.76,
+     "saving_pct": 40.6881,
+     "qty": 1068.0,
+     "lines": 519,
+     "materials": 25
+    },
+    "healthium": {
+     "used_value": 1479229.36,
+     "suggested_value": 576421.03,
+     "saving_missed": 902808.34,
+     "saving_pct": 61.0323,
+     "qty": 2028.0,
+     "lines": 1448,
+     "materials": 85
+    },
+    "cash": {
+     "actual_margin": 34852141.87,
+     "potential_margin": 60842056.66,
+     "margin_loss": 25989914.79,
+     "loss_pct": 42.717,
+     "used_mrp_value": 72077179.07,
+     "suggested_mrp_value": 95377088.51,
+     "topline_increase": 23299909.43,
+     "qty": 330372.0,
+     "cash_qty": 340688.0,
+     "lines": 101561,
+     "materials": 431,
+     "bifurcated_brands": 41
+    },
+    "kr": {
+     "scheme": {
+      "used_value": 1516047.91,
+      "suggested_value": 953651.24,
+      "saving_missed": 562396.67,
+      "saving_pct": 37.0962,
+      "qty": 8290.0,
+      "lines": 3079,
+      "materials": 174
+     },
+     "attis": {
+      "used_value": 61143.59,
+      "suggested_value": 29393.74,
+      "saving_missed": 31749.85,
+      "saving_pct": 51.9267,
+      "qty": 91.0,
+      "lines": 29,
+      "materials": 12
+     },
+     "healthium": {
+      "used_value": 232278.43,
+      "suggested_value": 111385.19,
+      "saving_missed": 120893.24,
+      "saving_pct": 52.0467,
+      "qty": 103.0,
+      "lines": 59,
+      "materials": 25
+     },
+     "healthium_parts": {
+      "sutures": {
+       "used_value": 40325.51,
+       "suggested_value": 13036.94,
+       "saving_missed": 27288.58,
+       "saving_pct": 67.6708,
+       "qty": 90.0,
+       "lines": 54,
+       "materials": 23
+      },
+      "endo": {
+       "used_value": 191952.91,
+       "suggested_value": 98348.25,
+       "saving_missed": 93604.66,
+       "saving_pct": 48.7644,
+       "qty": 13.0,
+       "lines": 5,
+       "materials": 2
+      }
+     },
+     "cash": {
+      "actual_margin": 10378181.19,
+      "potential_margin": 17951008.66,
+      "margin_loss": 7572827.47,
+      "loss_pct": 42.1861,
+      "used_mrp_value": 22002769.58,
+      "suggested_mrp_value": 29897352.98,
+      "topline_increase": 7894583.41,
+      "qty": 60716.7,
+      "cash_qty": 62586.0,
+      "lines": 27202,
+      "materials": 162,
+      "bifurcated_brands": 36
+     }
+    }
    },
    "warnings": []
   },
@@ -291,96 +519,98 @@
    "source_file": "IP & OP Consolidated File August 26.xlsx",
    "lines": 875717,
    "gov": {
-    "lines": 358054,
-    "cost": 208032218.9,
-    "qty": 1453142.0
+    "lines": 362451,
+    "cost": 205206017.57,
+    "qty": 1472603.0
    },
    "scheme": {
-    "used_value": 16674781.21,
-    "suggested_value": 10577272.07,
-    "saving_missed": 6097509.14,
-    "saving_pct": 36.5673,
-    "qty": 286433.0,
-    "lines": 71811,
-    "materials": 703
+    "used_value": 17345356.54,
+    "suggested_value": 10986791.29,
+    "saving_missed": 6358565.24,
+    "saving_pct": 36.6586,
+    "qty": 291520.0,
+    "lines": 73554,
+    "materials": 716
    },
    "attis": {
-    "used_value": 504489.17,
-    "suggested_value": 318349.65,
-    "saving_missed": 186139.52,
-    "saving_pct": 36.8966,
-    "qty": 897.0,
-    "lines": 434,
+    "used_value": 519236.57,
+    "suggested_value": 325147.42,
+    "saving_missed": 194089.15,
+    "saving_pct": 37.3797,
+    "qty": 912.0,
+    "lines": 458,
     "materials": 25
    },
    "healthium": {
-    "used_value": 1476059.74,
-    "suggested_value": 598212.71,
-    "saving_missed": 877847.04,
-    "saving_pct": 59.4723,
-    "qty": 2120.0,
-    "lines": 1501,
-    "materials": 86
+    "used_value": 1627719.01,
+    "suggested_value": 661574.95,
+    "saving_missed": 966144.06,
+    "saving_pct": 59.3557,
+    "qty": 2242.0,
+    "lines": 1568,
+    "materials": 91
    },
    "cash": {
-    "actual_margin": 33465127.48,
-    "potential_margin": 58263188.51,
-    "margin_loss": 24798061.02,
-    "loss_pct": 42.5621,
-    "used_mrp_value": 67759565.98,
-    "suggested_mrp_value": 90786286.72,
-    "topline_increase": 23026720.74,
-    "qty": 322084.6,
-    "cash_qty": 332268.0,
-    "lines": 102687,
-    "materials": 446
+    "actual_margin": 31155621.54,
+    "potential_margin": 54336146.46,
+    "margin_loss": 23180524.92,
+    "loss_pct": 42.6613,
+    "used_mrp_value": 62869089.3,
+    "suggested_mrp_value": 83578711.25,
+    "topline_increase": 20709621.95,
+    "qty": 308869.9,
+    "cash_qty": 319025.0,
+    "lines": 97070,
+    "materials": 444,
+    "bifurcated_brands": 41
    },
    "bifurcation": {
     "brands": 41,
-    "cash_qty": 45065.0,
-    "allowed_qty": 11770.9,
-    "counted_qty": 34881.6
+    "cash_qty": 43837.0,
+    "allowed_qty": 11744.5,
+    "counted_qty": 33681.9
    },
    "kr": {
     "scheme": {
-     "used_value": 999434.25,
-     "suggested_value": 634103.24,
-     "saving_missed": 365331.0,
-     "saving_pct": 36.5538,
-     "qty": 6991.0,
-     "lines": 2630,
-     "materials": 164
+     "used_value": 1757245.22,
+     "suggested_value": 1059252.99,
+     "saving_missed": 697992.23,
+     "saving_pct": 39.7208,
+     "qty": 14503.0,
+     "lines": 5099,
+     "materials": 220
     },
     "attis": {
-     "used_value": 59689.63,
-     "suggested_value": 28659.61,
-     "saving_missed": 31030.01,
-     "saving_pct": 51.9856,
-     "qty": 84.0,
-     "lines": 28,
+     "used_value": 60823.1,
+     "suggested_value": 29699.07,
+     "saving_missed": 31124.03,
+     "saving_pct": 51.1714,
+     "qty": 86.0,
+     "lines": 30,
      "materials": 12
     },
     "healthium": {
-     "used_value": 79074.59,
-     "suggested_value": 30611.27,
-     "saving_missed": 48463.32,
-     "saving_pct": 61.2881,
-     "qty": 73.0,
-     "lines": 49,
-     "materials": 22
+     "used_value": 255505.37,
+     "suggested_value": 107805.03,
+     "saving_missed": 147700.34,
+     "saving_pct": 57.8071,
+     "qty": 198.0,
+     "lines": 123,
+     "materials": 30
     },
     "cash": {
-     "actual_margin": 10446684.32,
-     "potential_margin": 18255008.42,
-     "margin_loss": 7808324.11,
-     "loss_pct": 42.7736,
-     "used_mrp_value": 21511386.61,
-     "suggested_mrp_value": 29358412.45,
-     "topline_increase": 7847025.84,
-     "qty": 66404.4,
-     "cash_qty": 68417.0,
-     "lines": 29076,
-     "materials": 163
+     "actual_margin": 8255410.07,
+     "potential_margin": 14400427.35,
+     "margin_loss": 6145017.27,
+     "loss_pct": 42.6725,
+     "used_mrp_value": 16837533.28,
+     "suggested_mrp_value": 21945351.59,
+     "topline_increase": 5107818.31,
+     "qty": 54061.9,
+     "cash_qty": 56053.0,
+     "lines": 23617,
+     "materials": 151,
+     "bifurcated_brands": 37
     }
    },
    "attis_consumption": {
@@ -388,9 +618,121 @@
     "cost": 8054135.15,
     "materials": 26
    },
+   "not_in_payer_master": {
+    "lines": 17922,
+    "cost": 17565572.48
+   },
+   "hcg_method": {
+    "method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+    "scheme": {
+     "used_value": 16674781.21,
+     "suggested_value": 10577272.07,
+     "saving_missed": 6097509.14,
+     "saving_pct": 36.5673,
+     "qty": 286433.0,
+     "lines": 71811,
+     "materials": 703
+    },
+    "attis": {
+     "used_value": 504489.17,
+     "suggested_value": 318349.65,
+     "saving_missed": 186139.52,
+     "saving_pct": 36.8966,
+     "qty": 897.0,
+     "lines": 434,
+     "materials": 25
+    },
+    "healthium": {
+     "used_value": 1476059.74,
+     "suggested_value": 598212.71,
+     "saving_missed": 877847.04,
+     "saving_pct": 59.4723,
+     "qty": 2120.0,
+     "lines": 1501,
+     "materials": 86
+    },
+    "cash": {
+     "actual_margin": 33465127.48,
+     "potential_margin": 58263188.51,
+     "margin_loss": 24798061.02,
+     "loss_pct": 42.5621,
+     "used_mrp_value": 67759565.98,
+     "suggested_mrp_value": 90786286.72,
+     "topline_increase": 23026720.74,
+     "qty": 322084.6,
+     "cash_qty": 332268.0,
+     "lines": 102687,
+     "materials": 446,
+     "bifurcated_brands": 41
+    },
+    "kr": {
+     "scheme": {
+      "used_value": 999434.25,
+      "suggested_value": 634103.24,
+      "saving_missed": 365331.0,
+      "saving_pct": 36.5538,
+      "qty": 6991.0,
+      "lines": 2630,
+      "materials": 164
+     },
+     "attis": {
+      "used_value": 59689.63,
+      "suggested_value": 28659.61,
+      "saving_missed": 31030.01,
+      "saving_pct": 51.9856,
+      "qty": 84.0,
+      "lines": 28,
+      "materials": 12
+     },
+     "healthium": {
+      "used_value": 79074.59,
+      "suggested_value": 30611.27,
+      "saving_missed": 48463.32,
+      "saving_pct": 61.2881,
+      "qty": 73.0,
+      "lines": 49,
+      "materials": 22
+     },
+     "healthium_parts": {
+      "sutures": {
+       "used_value": 50199.59,
+       "suggested_value": 17233.66,
+       "saving_missed": 32965.93,
+       "saving_pct": 65.6697,
+       "qty": 72.0,
+       "lines": 48,
+       "materials": 21
+      },
+      "endo": {
+       "used_value": 28875.0,
+       "suggested_value": 13377.61,
+       "saving_missed": 15497.39,
+       "saving_pct": 53.6706,
+       "qty": 1.0,
+       "lines": 1,
+       "materials": 1
+      }
+     },
+     "cash": {
+      "actual_margin": 10446684.32,
+      "potential_margin": 18255008.42,
+      "margin_loss": 7808324.11,
+      "loss_pct": 42.7736,
+      "used_mrp_value": 21511386.61,
+      "suggested_mrp_value": 29358412.45,
+      "topline_increase": 7847025.84,
+      "qty": 66404.4,
+      "cash_qty": 68417.0,
+      "lines": 29076,
+      "materials": 163,
+      "bifurcated_brands": 41
+     }
+    }
+   },
    "warnings": []
   }
  },
+ "warnings": [],
  "brand_blocks": {
   "sheet": "CASH&TPA",
   "brands": 3774,
@@ -406,20 +748,20 @@
    "kb": 103.0
   },
   "scheme_switch": {
-   "rows": 25249,
-   "kb": 522.9
+   "rows": 27947,
+   "kb": 561.9
   },
   "attis_consumption": {
-   "rows": 1290,
-   "kb": 24.3
+   "rows": 1371,
+   "kb": 25.9
   },
   "cash_switch": {
-   "rows": 55248,
-   "kb": 1747.9
+   "rows": 56696,
+   "kb": 1775.3
   },
   "cash_allowance": {
-   "rows": 936,
-   "kb": 17.5
+   "rows": 930,
+   "kb": 17.6
   }
  }
 }

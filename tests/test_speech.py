@@ -979,6 +979,8 @@ def test_a_cut_that_would_drop_a_qualifying_clause_is_not_made():
     assert S.needs_summary(EXCLUDING_FIRST + QUALIFIED_TABLE)
 
 
-def test_the_uncut_ceiling_is_the_spoken_summarys():
+def test_the_uncut_ceiling_is_its_own_and_above_the_spoken_summarys():
+    # The fallback reading is unchanged by the shorter spoken summary: a first statement that
+    # cannot be cut is still said whole up to 70 words.
     from app.ai import voice_summary as VS
-    assert S.MAX_UNCUT_WORDS == VS.MAX_SUMMARY_SPOKEN_WORDS
+    assert S.MAX_UNCUT_WORDS == 70 > VS.MAX_SUMMARY_SPOKEN_WORDS

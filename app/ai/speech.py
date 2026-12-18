@@ -4,8 +4,9 @@ The chat pipeline (orchestrator.answer, saved by chat_service) ends every turn w
 an answer, a clarifying question or an error. The screen shows it in full; the voice says a
 short version of it. A figure the voice says can never differ from a figure the answer states:
 
-  answer  a spoken summary of the whole answer (app/ai/voice_summary.py writes and checks it;
-          build_speech gets it as `summary`), or, without one, the code reading: a short
+  answer  a spoken summary of the whole answer (the analysis model writes it with the answer and
+          app/ai/voice_summary.py checks it; build_speech gets it as `summary`), or, without
+          one, the code reading: a short
           answer whole (at most MAX_SENTENCES sentences, about MAX_WORDS words), and a long one
           (needs_summary) as its first statement only (LONG_ANSWER_SENTENCES), with its second
           when that one qualifies it ("However, this figure is provisional.": _qualifies),
@@ -36,12 +37,13 @@ of the spoken words and requires each to be a number the source text states, at 
 between numbers or a sign nobody can place (UNREAD) survived, CANT_READ is said instead.
 English only.
 
-A voice turn whose answer is longer than the code reading (needs_summary: a table, a list, more
-prose than MAX_SENTENCES / MAX_WORDS) may speak a model-written summary instead. The model writes
-it with number slots, never with numbers (app/ai/voice_slots.py): each slot is filled with the
-answer's own figure text, said on its own (say_slot), so the summary's figures are the answer's
-by construction. It goes through the same figure check, plus the checks in
-app/ai/voice_summary.py, and any failure falls back to the code reading.
+A voice turn may speak the summary the analysis model wrote with its answer instead. Every figure
+in it must be one the answer writes: each becomes the answer's number slot
+(app/ai/voice_slots.py) and is said from the answer's own figure text (say_slot), so the
+summary's figures are the answer's. It goes through the same figure check, plus the checks in
+app/ai/voice_summary.py, and any failure falls back to the code reading. In a live conversation
+(app/ai/voice_live_speech.py) these readers also check every line Voice Live speaks:
+source_numbers reads the figures of its transcript, and of the user's.
 """
 from __future__ import annotations
 
@@ -58,15 +60,16 @@ from app.ai import hospitals
 MAX_SENTENCES = 2
 MAX_WORDS = 45
 # A long answer (one the reading cannot say whole: needs_summary) said without its spoken
-# summary, when that summary failed its checks, came too late or is off: its first statement
+# summary, when there is none or it failed its checks: its first statement
 # only. Its second would be the top of a list or a table read out (live run of 2026-11-28: "June
 # twenty twenty-six: eighty-eight point seven lakh rupees, compliance: ..."), never a summary.
 LONG_ANSWER_SENTENCES = 1
 # ... unless the answer's second statement qualifies its first (_qualifies: "However, this figure
 # is provisional."): then both are said when the reading holds them, else CANT_READ, never the
 # first alone. A first statement past MAX_WORDS whose cut would drop a qualifying clause
-# (", excluding returns ...") is said whole up to MAX_UNCUT_WORDS words, the spoken summary's own
-# ceiling (voice_summary.MAX_SUMMARY_SPOKEN_WORDS); past that, CANT_READ.
+# (", excluding returns ...") is said whole up to MAX_UNCUT_WORDS words (about 30 s); past that,
+# CANT_READ. Its own limit: the spoken summary's ceiling (voice_summary.MAX_SUMMARY_SPOKEN_WORDS)
+# is lower, and a first statement cut shorter would drop the clause that qualifies it.
 MAX_UNCUT_WORDS = 70
 MAX_OPTIONS = 3
 
@@ -1488,7 +1491,7 @@ def build_speech(result: Union[TurnResult, Mapping[str, Any]], summary: Optional
     """The words the voice says for one finished chat turn. See the module docstring for the
     rules; every figure spoken is one the answer states, or none is spoken.
 
-    `summary` is a spoken summary of the answer (app/ai/voice_summary.py, already in words). It
+    `summary` is a spoken summary of the answer (app/ai/voice_summary.from_analysis, in words). It
     is said in place of the code reading, as it is, when it is not blank and passes speakable()
     against the answer; without it, a long answer is said as its first statement only
     (LONG_ANSWER_SENTENCES). It is ignored for a clarify and an error. A checked and an unchecked

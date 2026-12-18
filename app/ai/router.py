@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from app.ai import orchestrator, page_context, transcribe, tts, voice_routes, warehouse
+from app.ai import (orchestrator, page_context, transcribe, tts, voice_live_config, voice_live_ticket,
+                    voice_routes, warehouse)
+from app.core.deps import get_current_user
+from app.models import User
 from app.services.chat_service import TurnReply
 
 router = APIRouter()
@@ -29,8 +32,20 @@ def ai_status():
     # speech: whether POST /ai/speak is set up (app/ai/tts.py). The key being there at all
     # tells the chat this server holds voice conversations; false means their replies are
     # shown on screen instead of spoken.
+    # live: whether the live conversation (Azure Voice Live, app/ai/voice_live_bridge.py) is set
+    # up; false means the chat's Talk holds the HTTPS conversation above instead.
     return {"configured": orchestrator.has_key(), "model": orchestrator.AZURE_DEPLOYMENT,
-            "voice": transcribe.configured(), "speech": tts.configured()}
+            "voice": transcribe.configured(), "speech": tts.configured(),
+            "live": voice_live_config.configured()}
+
+
+@router.post("/ai/voice-live/ticket")
+def ai_voice_live_ticket(user: User = Depends(get_current_user)):
+    """A single-use ticket that opens one live conversation socket (/ai/voice-live/socket) for
+    this user within voice_live_ticket.TICKET_TTL_S. The socket cannot take the login itself."""
+    if not voice_live_config.configured():
+        raise HTTPException(status_code=503, detail="Live voice isn't set up on this server.")
+    return {"ticket": voice_live_ticket.issue(user.id), "expires_in": voice_live_ticket.TICKET_TTL_S}
 
 
 @router.get("/ai/mentions")

@@ -144,7 +144,7 @@ def test_schema_declares_every_extra_argument_with_valid_enums():
         assert name in props, name
         if "enum" in props[name]:
             assert props[name]["enum"], f"{name}: an empty enum makes the whole tool schema invalid"
-    assert props["payer"]["enum"] == ["CASH", "CASH(TPA)", "GOV"]
+    assert props["payer"]["enum"] == ["CASH", "CASH(TPA)", "GOV", "NOT IN PAYER MASTER"]
     assert {"summary", "trend", "hospitals", "doctors", "items", "measures", "book"} <= set(props["view"]["enum"])
 
 

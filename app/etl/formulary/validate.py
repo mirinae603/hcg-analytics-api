@@ -4,9 +4,11 @@ Aborts (nothing is published): a month whose sales dates fall outside the file's
 published cost != read cost (> Rs 1), < 99.9% of drug lines found in the month's Item
 Master, category agreement with HCG's own column < 99.5%. (0-row files, months without
 a master and unmapped hospitals abort earlier.) sales_items must hold the summary's lines,
-cost, MRP and qty (to rounding) and the blank-cost lines the read counted. Payer and segment
-agreement never abort: they are reported, because HCG's payer column has hand edits and its
-Aug-26 segment column mislabels 151 onco codes.
+cost, MRP and qty (to rounding) and the blank-cost lines the read counted; so must formulary_payers.
+Payer and segment agreement never abort: they are reported, because HCG's payer column has hand
+edits, its new payer master disagrees with it on some payers (the id method), and its Aug-26
+segment column mislabels 151 onco codes. Neither do payers missing from the payer master: they are
+a visible bucket, listed per unit for HCG to follow up.
 
 The report holds totals, percentages and names of payers/hospitals only — never a sales
 line, invoice, patient or day-level date.
@@ -113,6 +115,31 @@ def sales_items_block(summary: pd.DataFrame, items: pd.DataFrame) -> dict:
     }
 
 
+def payers_reconcile(summary: pd.DataFrame, payers: pd.DataFrame) -> dict:
+    """formulary_payers beside the summary of the same month: both hold every line, so lines must
+    be equal and cost and MRP equal to each row's rounding (as sales_items_block)."""
+    return {
+        "rows": int(len(payers)), "lines": int(payers["lines"].sum()),
+        "cost_diff_vs_summary": _r(payers["cost"].sum() - summary["cost"].sum(), 4) + 0.0,
+        "mrp_diff_vs_summary": _r(payers["mrp"].sum() - summary["mrp"].sum(), 4) + 0.0,
+        "rounding_allowance": _r(ROUNDING_PER_ROW * (len(payers) + len(summary)), 4),
+    }
+
+
+def hcg_method_block(by_name: pd.DataFrame, rules=()) -> dict:
+    """HCG's emailed and MIS figures recomputed on HCG's name method (the payer buckets its own
+    figures were made with), for KR and for all hospitals: the scheme views, the brand-rule
+    measures (all drugs and per segment, each share of its own drug spend) and the cost per payer
+    (every material type). The check that the id method's move does not hide a reading error."""
+    def views(d: pd.DataFrame) -> dict:
+        return {**scheme_block(d), "brand_rules": rules_block(d, rules),
+                "brand_rules_by_segment": {K.SEGMENT_KEY[c]: rules_block(d[d["category"] == c], rules)
+                                           for c in K.DRUG_CATEGORIES},
+                "by_payer": {str(b): _r(c) for b, c in d.groupby("payer_bucket")["cost"].sum().items()}}
+    return {"method": "name (payer_overrides.csv, then the Payer Master's 'Final after Discussion')",
+            "kr": views(by_name[by_name["plant"] == C.KR_PLANT]), "all_hospitals": views(by_name)}
+
+
 def month_report(*, period, sidecar, item_master, result, rules=()) -> dict:
     s = result.tables[C.SUMMARY]
     ck = result.checks
@@ -148,10 +175,13 @@ def month_report(*, period, sidecar, item_master, result, rules=()) -> dict:
         "doctor_unknown_drug_lines": ck["doctor_unknown_drug_lines"],
         "hospitals": {"count": int(s["hospital"].nunique()), "unmapped": [],
                       "names_differ_from_map": ck["hospital_names_differ_from_map"]},
-        "payers": {"by_source": ck["payers"],
+        "payers": {"method": "id" if sidecar.get("payer_id_source") else "name",
+                   "id_source": sidecar.get("payer_id_source"), **ck["payers"],
+                   # HCG's name method (every month): names it could not find, conflicting rows used
                    "unmatched_names": ck["unmatched_payer_names"],
                    "unmatched_top50": ck["unmatched_payers"],
                    "conflicting_master_names_used": ck["used_conflicting_payers"]},
+        "hcg_method": hcg_method_block(ck["hcg_method_summary"], rules),
         "agreement": ck.get("agreement"),
         "kr": {"plant": C.KR_PLANT, **compliance_block(kr), "scheme": scheme_block(kr)},
         "all_hospitals": compliance_block(s),
@@ -166,6 +196,8 @@ def month_report(*, period, sidecar, item_master, result, rules=()) -> dict:
     }
     if C.SALES_ITEMS in result.tables:
         rep["sales_items"] = sales_items_block(s, result.tables[C.SALES_ITEMS])
+    if C.PAYERS in result.tables:
+        rep["payers"]["reconcile"] = payers_reconcile(s, result.tables[C.PAYERS])
     if not sidecar["has_hcg_columns"]:
         rep["warnings"].append("no HCG lookup columns in this month's sheet: agreement not checked")
     if sidecar["dates_missing"]:
@@ -179,17 +211,36 @@ def month_report(*, period, sidecar, item_master, result, rules=()) -> dict:
     if ck["hospital_names_differ_from_map"]:
         rep["warnings"].append("hospital names differ from hospital_map.csv: "
                                + ", ".join(r["his_code"] for r in ck["hospital_names_differ_from_map"]))
-    if ck["unmatched_payer_names"]:
-        u = ck["payers"].get("unmatched", {})
-        rep["warnings"].append(f"{ck['unmatched_payer_names']} payer names are in neither the "
-                               f"Payer Master nor payer_overrides.csv ({u.get('lines', 0):,} lines, "
-                               f"cost {u.get('cost') or 0:,.2f}); counted as CASH(TPA)")
+    pay = ck["payers"]
+    if rep["payers"]["method"] == "name":
+        if ck["unmatched_payer_names"]:
+            u = pay["by_match"].get(K.MATCH_NAME_UNMATCHED, {})
+            rep["warnings"].append(f"{ck['unmatched_payer_names']} payer names are in neither the "
+                                   f"Payer Master nor payer_overrides.csv ({u.get('lines', 0):,} lines, "
+                                   f"cost {u.get('cost') or 0:,.2f}); counted as CASH(TPA)")
+    else:
+        nim = pay["not_in_master_total"]
+        if nim["lines"]:
+            rep["warnings"].append(f"{nim['lines']:,} credit lines, {nim['cost'] / 1e5:,.2f} L, are billed to payer ids "
+                                   f"not in HCG's payer master: see payers.not_in_master per unit")
+        for m in (K.MATCH_CATEGORY_NA, K.MATCH_CATEGORY_AMBIGUOUS):
+            b = pay["by_match"].get(m)
+            if b:
+                rep["warnings"].append(f"{b['lines']:,} lines ({b['cost'] or 0:,.2f}) are of payers with "
+                                       f"'{K.MATCH_LABELS[m]}': counted as Not in payer master")
+        for o in pay["overrides_vs_ids"]:
+            if o["override_bucket"] != o["id_bucket"]:
+                rep["warnings"].append(f"payer_overrides.csv says {o['name']} is {o['override_bucket']}, the payer "
+                                       f"master's id says {o['id_bucket']} ({o['id_group']}) at {o['plant']} "
+                                       f"({o['lines']:,} lines): the id is used; for HCG to settle")
     ag = ck.get("agreement") or {}
-    for what in ("payer", "segment"):
+    for what in ("payer", "payer_name_method", "segment"):
         a = ag.get(what)
         if a and (a["lines_pct"] or 0) < 100:
+            why = (" — expected where HCG's new payer master disagrees with HCG's own column"
+                   if what == "payer" and rep["payers"]["method"] == "id" else "")
             rep["warnings"].append(f"{what} agrees with HCG's column on {a['lines_pct']}% of lines "
-                                   f"/ {a['cost_pct']}% of cost (reported, not an error)")
+                                   f"/ {a['cost_pct']}% of cost (reported, not an error){why}")
     si = rep.get("sales_items")
     if si and si["cost_missing_lines"]:
         rep["warnings"].append(f"{si['cost_missing_lines']:,} lines have a blank cost price (MRP "
@@ -227,6 +278,15 @@ def abort_reasons(rep: dict) -> list:
         if si["cost_missing_lines"] != src["cost_empty_lines"]:
             out.append(f"{p}: sales_items counts {si['cost_missing_lines']:,} blank-cost lines but "
                        f"the read found {src['cost_empty_lines']:,}")
+    pr = (rep.get("payers") or {}).get("reconcile")
+    if pr:
+        if pr["lines"] != rep["published"]["lines"]:
+            out.append(f"{p}: formulary_payers holds {pr['lines']:,} lines but the summary "
+                       f"{rep['published']['lines']:,}")
+        for k in ("cost", "mrp"):
+            if abs(pr[f"{k}_diff_vs_summary"] or 0) > pr["rounding_allowance"]:
+                out.append(f"{p}: formulary_payers {k} differs from the summary by {pr[f'{k}_diff_vs_summary']:,.4f}, "
+                           f"more than rounding ({pr['rounding_allowance']:,.4f})")
     for problem in (rep.get("brand_rules") or {}).get("reconciliation") or []:
         out.append(f"{p}: brand rules do not reconcile: {problem}")
     cat = (rep.get("agreement") or {}).get("category")
@@ -244,11 +304,19 @@ def check(reports: list) -> None:
         raise BuildError("validation failed, nothing published:\n  " + "\n  ".join(reasons))
 
 
-def payer_master_report(pm, overrides: dict) -> dict:
+def payer_master_report(book, overrides: dict, choices: dict) -> dict:
+    """The payer master as read: its id sheet (customers and agreements keyed by unit, the
+    duplicates, 'Nill' and '#N/A' rows, the customers under two categories with the choice used,
+    the ids that are both a CUSTOMERID and an AGREEMENTID, the groups), its name sheet (HCG's
+    name method), payer_overrides.csv and payer_category_choices.csv."""
     return {
-        "file": pm.path.name, "rows": pm.rows, "bucket_column": pm.bucket_column,
-        "names": len(pm.names),
-        "rule": "first row in sheet order per normalised CUSTOMERNAME",
-        "conflicting_names": pm.conflicts,
+        "file": book.path.name, "id_sheet": book.id_sheet, "name_sheet": book.name_sheet,
+        "rows": book.rows, "customers": len(book.customers), "agreements": len(book.agreements),
+        "report": book.report,
+        "rule": "id months: (unit, PAYER1ID) -> CUSTOMERID, then AGREEMENTID at the same unit",
+        "name_rule": "first row in sheet order per normalised CUSTOMERNAME",
+        "name_rows": book.name_rows, "bucket_column": book.bucket_column, "names": len(book.names),
+        "conflicting_names": book.conflicts,
         "overrides": sum(len(v) for v in overrides.values()),
+        "category_choices": [{"plant": p, "customer_id": c, "bucket": b} for (p, c), b in sorted(choices.items())],
     }
